@@ -52,7 +52,7 @@ UC = {"uc20": 21, "uc36": 36, "uc80": 77, "uc160": 154, "uc161": 155, "uc405": 3
       "uc800": 768, "uc810": 778, "uc1625": 1560, "uc2000": 1950}
 SHELL = {"lite": 42, "lv6": 41, "lv10": 70, "lv15": 70, "lv20": 70, "lv25": 70, "lv30": 100}
 
-CATS = {"diamond": "💎 Diamond", "uc": "🆄🅲 UC", "shell": "𖦹 Shell / Level Up"}
+CATS = {"diamond": "💎 Diamond", "uc": "🆄🅲 UC", "shell": "𖦹 Level Up"}
 
 OLD_HELP_MARK = "6️⃣ norder UID Package"
 
@@ -93,7 +93,7 @@ DEFAULTS = {
     "payment": """▔▔▔▔▔▔▔▔▔▔▔▔▔
 💢 𝙏𝙃𝙀 𝘽𝘼𝙉𝙆 💢
 
-💰: +8801405004503
+💰: 01405004503
 
 ✅ (বিকাশ পার্সোনাল) ✅ 🫡
 
