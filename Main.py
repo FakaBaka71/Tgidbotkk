@@ -520,6 +520,8 @@ def customer(m, bc=None):
     if not args:
         return
     cmd = args[0].lower().split("@")[0]
+    if cmd.startswith("/n"):
+        cmd = cmd[1:]
     if cmd not in COMMANDS:
         return
     row = db.execute("SELECT balance, greeted FROM users WHERE id=?", (user,)).fetchone()
@@ -572,6 +574,21 @@ def customer(m, bc=None):
         text = order_text("order", {"id": i, "uid": uid, "package": package})
         animate(chat, f"{text}\n\n💸 কাটা হয়েছে: {price} TK\n💰 বাকি Balance: {balance - price} TK", bc)
 
+OWNER_INBOX = ("nrate", "npay", "nbalance")
+
+def owner_in_inbox(m, bc):
+    """আপনি user-এর inbox-এ command দিলে সেখানেই উত্তর যাবে।"""
+    cmd, chat = m.get("text", "").strip().lower(), m["chat"]["id"]
+    if cmd == "nrate":
+        send(chat, rate_list(), bc)
+    elif cmd == "npay":
+        send(chat, setting("payment"), bc)
+    elif cmd == "nbalance":  # ওই user-এর balance
+        db.execute("INSERT OR IGNORE INTO users (id, name) VALUES (?, ?)", (chat, m["chat"].get("first_name", "")))
+        db.execute("UPDATE users SET bc_id=? WHERE id=?", (bc, chat))
+        db.commit()
+        send(chat, balance_card(chat), bc)
+
 def button(q):
     if q["from"]["id"] != OWNER_ID:
         return
@@ -601,15 +618,25 @@ def handle(update):
         return button(update["callback_query"])
     m = update.get("business_message")
     if m:
-        if m.get("from", {}).get("id") != m["chat"]["id"] or m["chat"]["id"] == OWNER_ID:
+        sender, chat = m.get("from", {}).get("id"), m["chat"]["id"]
+        if chat == OWNER_ID or sender not in (chat, OWNER_ID):
+            return
+        if sender == OWNER_ID and m.get("text", "").strip().lower() not in OWNER_INBOX:
             return
         bc = m["business_connection_id"]
         if api("getBusinessConnection", business_connection_id=bc)["user"]["id"] == OWNER_ID:
-            customer(m, bc)
+            (customer if sender == chat else owner_in_inbox)(m, bc)
         return
 
     m = update.get("message")
-    if not m or "from" not in m or m["from"].get("is_bot"):
+    if not m or "from" not in m:
+        return
+    if m.get("sender_chat", {}).get("id") == m["chat"]["id"]:  # group-এর anonymous admin
+        cmd = m.get("text", "").strip().lower().split("@")[0].lstrip("/")
+        if cmd in ("nrate", "npay"):
+            send(m["chat"]["id"], rate_list() if cmd == "nrate" else setting("payment"))
+        return
+    if m["from"].get("is_bot"):
         return
     user, text = m["from"]["id"], m.get("text", "").strip()
     private = m["chat"]["type"] == "private"
@@ -631,7 +658,13 @@ def handle(update):
         customer(m)
 
 def main():
-    log.info("TOPVEX BOT ONLINE: @%s", api("getMe")["username"])
+    me = api("getMe")
+    log.info("TOPVEX BOT ONLINE: @%s", me["username"])
+    if OWNER_ID and not me.get("can_read_all_group_messages"):
+        try:
+            send(OWNER_ID, "⚠️ Group-এ command কাজ করবে না!\n\n@BotFather → /setprivacy → আপনার bot → Disable\nতারপর bot-কে group থেকে remove করে আবার add করুন।")
+        except Exception as e:
+            log.warning("Privacy notice failed: %s", type(e).__name__)
     started = False
     offset = 0
     while True:
