@@ -595,8 +595,6 @@ def button(q):
         send(OWNER_ID, f"⚠️ User {pay['user_id']}-কে মেসেজ যায়নি।")
     api("answerCallbackQuery", callback_query_id=q["id"], text=status)
     send(OWNER_ID, f"Payment #{i}: {status}")
-    if action == "ok":
-        backup()
 
 def handle(update):
     if "callback_query" in update:
