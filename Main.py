@@ -27,7 +27,17 @@ CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER, chat_id INTEGER, bc_id TEXT,
     uid TEXT, package TEXT, status TEXT DEFAULT 'Pending', date TEXT);
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, bc_id TEXT, name TEXT, balance INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS grps (id INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, chat_id INTEGER, bc_id TEXT,
+    amount INTEGER, photo TEXT UNIQUE, status TEXT DEFAULT 'Waiting');
 """)
+if "price" not in [c[1] for c in db.execute("PRAGMA table_info(orders)")]:
+    db.execute("ALTER TABLE orders ADD COLUMN price INTEGER DEFAULT 0")
+
+VERSION = "2.0"
+NEWS = "🆕 TᴏᴘVᴇx Update!\n\nAdvance Balance system চালু হয়েছে। বিস্তারিত: nhelp"
 
 PRICES = {
     "weekly": 165, "monthly": 780, "25": 25, "50": 41, "115": 84,
@@ -37,6 +47,26 @@ PRICES = {
 }
 
 DEFAULTS = {
+    "start_text": """✨━━━━━━━━━━━━━━✨
+   💎 TᴏᴘVᴇx-এ স্বাগতম 💎
+✨━━━━━━━━━━━━━━✨
+
+আসসালামু আলাইকুম 🌸
+দ্রুত ও সহজে Diamond TopUp নিন।
+
+📋 সব নিয়ম জানতে লিখুন: nhelp""",
+    "help_text": """📖 কিভাবে অর্ডার করবেন
+
+1️⃣ nrate — দাম দেখুন
+2️⃣ npay — পেমেন্ট নাম্বার দেখে Send Money করুন
+3️⃣ nadd 500 — কত টাকা পাঠালেন লিখুন
+4️⃣ পেমেন্টের Screenshot পাঠান
+5️⃣ Admin approve করলে Balance যোগ হবে
+6️⃣ norder UID Package
+    যেমন: norder 123456789 610
+
+💰 nbalance — কত টাকা জমা আছে
+📦 nstatus — অর্ডারের অবস্থা""",
     "line": "{emoji} {name} ➪ {price} TK",
     "diamond_name": "{package} Diamond",
     "diamond_emoji": "💎",
@@ -164,7 +194,14 @@ nrates
 norders
 nstats
 nsuccess ID
-ncancel ID"""
+ncancel ID
+
+👥 USER
+nusers
+nbal USER_ID 100
+nbroadcast লেখা
+nbackup
+(restore: backup file পাঠান, caption: nrestore)"""
 
 def admin(text):
     command = text[1:]
@@ -173,6 +210,26 @@ def admin(text):
 
     if cmd == "panel":
         return PANEL
+    if cmd == "backup":
+        backup()
+        return "✅ Backup পাঠানো হলো।"
+    if cmd == "broadcast":
+        msg = command[len(args[0]):].strip()
+        return broadcast(msg) if msg else "❌ Example: nbroadcast আজ অফার আছে"
+    if cmd == "users":
+        rows = db.execute("SELECT * FROM users ORDER BY balance DESC LIMIT 50").fetchall()
+        return "\n".join(f"{r['id']} | {r['name']} | {r['balance']} TK" for r in rows) or "No users."
+    if cmd == "bal":
+        try:
+            uid, amount = int(args[1]), int(args[2])
+        except (IndexError, ValueError):
+            return "❌ Example: nbal USER_ID 100 (কমাতে -100)"
+        row = db.execute("SELECT balance FROM users WHERE id=?", (uid,)).fetchone()
+        if not row or row[0] + amount < 0:
+            return "❌ User নেই বা balance যথেষ্ট না।"
+        change_balance(uid, amount)
+        db.commit()
+        return f"✅ Balance: {row[0] + amount} TK"
     if cmd == "settings":
         return "✏️ Edit option:\n\n" + "\n".join(DEFAULTS) + "\n\nদেখতে: nview header"
     if cmd in ("view", "reset"):
@@ -243,6 +300,8 @@ def admin(text):
             return "⚠️ Already processed."
         status = "Success" if cmd == "success" else "Cancelled"
         db.execute("UPDATE orders SET status=? WHERE id=?", (status, order["id"]))
+        if status == "Cancelled":
+            change_balance(order["user_id"], order["price"] or 0)
         db.commit()
         try:
             send(order["chat_id"], order_text(cmd, order), order["bc_id"])
@@ -257,24 +316,124 @@ def admin(text):
         return "\n".join(f"{s}: {n}" for s, n in rows) or "No orders."
     return None
 
-# ───── USER (আপনার আইডির ইনবক্সে) ─────
-def customer(m):
+# ───── BALANCE / BACKUP / BROADCAST ─────
+def change_balance(uid, amount):
+    db.execute("UPDATE users SET balance = balance + ? WHERE id=?", (amount, uid))
+
+def get_meta(key):
+    row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row[0] if row else ""
+
+def set_meta(key, value):
+    db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, str(value)))
+    db.commit()
+
+def backup():
+    set_meta("last_backup", time.time())
+    copy = sqlite3.connect("backup.db")
+    db.backup(copy)
+    copy.close()
+    with open("backup.db", "rb") as f:
+        r = requests.post(API + "sendDocument", timeout=60,
+            data={"chat_id": OWNER_ID, "caption": f"🗄 Backup {datetime.now():%d-%m-%Y %H:%M}"},
+            files={"document": ("topvex_backup.db", f)}).json()
+    if not r.get("ok"):
+        raise RuntimeError(r.get("description"))
+
+def restore(file_id):
+    path = api("getFile", file_id=file_id)["file_path"]
+    r = requests.get(f"https://api.telegram.org/file/bot{BOT_TOKEN}/{path}", timeout=60)
+    r.raise_for_status()
+    with open("restore.db", "wb") as f:
+        f.write(r.content)
+    src = sqlite3.connect("restore.db")
+    try:
+        for table in ("settings", "prices", "orders", "users", "grps", "payments"):
+            src.execute(f"SELECT 1 FROM {table} LIMIT 1")
+        src.backup(db)
+    finally:
+        src.close()
+
+def broadcast(msg):
+    targets = [(r["id"], r["bc_id"]) for r in db.execute("SELECT * FROM users")]
+    targets += [(r["id"], None) for r in db.execute("SELECT * FROM grps")]
+    sent = 0
+    for chat, bc in targets:
+        try:
+            send(chat, msg, bc)
+            sent += 1
+        except Exception:
+            pass
+        time.sleep(0.05)
+    return f"📢 পাঠানো হয়েছে: {sent}/{len(targets)}"
+
+def animate(chat, text, bc=None):
+    extra = {"business_connection_id": bc} if bc else {}
+    try:
+        mid = api("sendMessage", chat_id=chat, text="⏳ ▰▱▱▱", **extra)["message_id"]
+        for frame in ("⚡ ▰▰▱▱", "💫 ▰▰▰▱", "✨ ▰▰▰▰", text):
+            time.sleep(0.4)
+            api("editMessageText", chat_id=chat, message_id=mid, text=frame, **extra)
+    except Exception:
+        send(chat, text, bc)
+
+# ───── USER (inbox, বটের chat, group) ─────
+def customer(m, bc=None):
+    chat, user = m["chat"]["id"], m["from"]["id"]
+    private = m["chat"]["type"] == "private"
+    name = m["from"].get("first_name", "")
+    db.execute("INSERT OR IGNORE INTO users (id, name) VALUES (?, ?)", (user, name))
+    if private:
+        db.execute("UPDATE users SET bc_id=?, name=? WHERE id=?", (bc, name, user))
+    else:
+        db.execute("INSERT OR IGNORE INTO grps VALUES (?)", (chat,))
+    db.commit()
+
+    if m.get("photo"):
+        pay = db.execute("SELECT * FROM payments WHERE user_id=? AND chat_id=? AND status='Waiting'",
+                         (user, chat)).fetchone()
+        if not pay:
+            return
+        photo = m["photo"][-1]
+        if db.execute("SELECT 1 FROM payments WHERE photo=?", (photo["file_unique_id"],)).fetchone():
+            return send(chat, "❌ এই Screenshot আগে ব্যবহার হয়েছে।", bc)
+        i = pay["id"]
+        api("sendPhoto", chat_id=OWNER_ID, photo=photo["file_id"],
+            caption=f"💳 Payment #{i}\n👤 {name} ({user})\n💰 {pay['amount']} TK\n\n⚠️ বিকাশে টাকা এসেছে কিনা দেখে Approve দিন।",
+            reply_markup={"inline_keyboard": [[
+                {"text": "✅ Approve", "callback_data": f"ok:{i}"},
+                {"text": "❌ Reject", "callback_data": f"no:{i}"}]]})
+        db.execute("UPDATE payments SET status='Pending', photo=? WHERE id=?", (photo["file_unique_id"], i))
+        db.commit()
+        return send(chat, "⏳ Screenshot পেয়েছি। Admin check করছে।", bc)
+
     args = m.get("text", "").strip().split()
     if not args:
         return
-    cmd = args[0].lower()
-    chat, bc = m["chat"]["id"], m["business_connection_id"]
+    cmd = args[0].lower().split("@")[0]
+    balance = db.execute("SELECT balance FROM users WHERE id=?", (user,)).fetchone()[0]
 
-    if cmd in ("nstart", "nhelp"):
-        send(chat, setting("welcome"), bc)
+    if cmd in ("nstart", "/start"):
+        animate(chat, setting("start_text"), bc)
+    elif cmd in ("nhelp", "/help"):
+        animate(chat, setting("help_text"), bc)
     elif cmd == "nrate":
-        send(chat, rate_list(), bc)
+        animate(chat, rate_list(), bc)
     elif cmd == "npay":
-        send(chat, setting("payment"), bc)
+        animate(chat, setting("payment"), bc)
+    elif cmd == "nbalance":
+        send(chat, f"💰 {name}, আপনার Balance: {balance} TK", bc)
+    elif cmd == "nadd":
+        if len(args) != 2 or not args[1].isdecimal() or not 0 < int(args[1]) <= 100000:
+            return send(chat, "❌ Example: nadd 500", bc)
+        db.execute("DELETE FROM payments WHERE user_id=? AND status='Waiting'", (user,))
+        db.execute("INSERT INTO payments (user_id, chat_id, bc_id, amount) VALUES (?,?,?,?)",
+                   (user, chat, bc, int(args[1])))
+        db.commit()
+        send(chat, f"📸 {args[1]} TK পাঠানোর Screenshot এই chat-এ দিন।\nনাম্বার দেখতে: npay", bc)
     elif cmd == "nstatus":
-        rows = db.execute("SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 5", (chat,)).fetchall()
-        text = "\n".join(f"#{r['id']} | {r['package']} | {r['status']}" for r in rows)
-        send(chat, text or "📦 No orders found.", bc)
+        rows = db.execute("SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 5", (user,)).fetchall()
+        send(chat, "\n".join(f"#{r['id']} | {r['package']} | {r['status']}" for r in rows) or "📦 No orders found.", bc)
     elif cmd == "norder":
         if len(args) != 3 or not args[1].isdecimal():
             return send(chat, "❌ Example:\nnorder 123456789 610", bc)
@@ -282,48 +441,98 @@ def customer(m):
         price = get_price(package)
         if price is None:
             return send(chat, "❌ Package not available.", bc)
-        cur = db.execute(
-            "INSERT INTO orders (user_id, chat_id, bc_id, uid, package, date) VALUES (?,?,?,?,?,?)",
-            (chat, chat, bc, uid, package, datetime.now().isoformat()))
+        if balance < price:
+            return send(chat, f"❌ Balance কম।\nদাম: {price} TK | আছে: {balance} TK\n\nটাকা যোগ করতে: nadd {price - balance}", bc)
+        change_balance(user, -price)
+        i = db.execute(
+            "INSERT INTO orders (user_id, chat_id, bc_id, uid, package, date, price) VALUES (?,?,?,?,?,?,?)",
+            (user, chat, bc, uid, package, datetime.now().isoformat(), price)).lastrowid
         db.commit()
-        i = cur.lastrowid
-        send(chat, order_text("order", {"id": i, "uid": uid, "package": package}), bc)
-        send(OWNER_ID, f"🔔 New Order #{i}\nUID: {uid}\nPackage: {package}\nPrice: {price} TK\n\nnsuccess {i}\nncancel {i}")
+        send(chat, f"🛒 অর্ডার #{i} নেওয়া হয়েছে\n🎮 UID: {uid}\n💎 {package}\n💰 বাকি Balance: {balance - price} TK", bc)
+        send(OWNER_ID, f"🔔 New Order #{i} (টাকা কাটা হয়েছে)\nUID: {uid}\nPackage: {package}\nPrice: {price} TK\n\nnsuccess {i}\nncancel {i}")
+
+def button(q):
+    if q["from"]["id"] != OWNER_ID:
+        return
+    action, i = q["data"].split(":")
+    status = "Approved" if action == "ok" else "Rejected"
+    cur = db.execute("UPDATE payments SET status=? WHERE id=? AND status='Pending'", (status, int(i)))
+    if not cur.rowcount:
+        db.commit()
+        return api("answerCallbackQuery", callback_query_id=q["id"], text="Already processed")
+    pay = db.execute("SELECT * FROM payments WHERE id=?", (int(i),)).fetchone()
+    if action == "ok":
+        change_balance(pay["user_id"], pay["amount"])
+    db.commit()
+    balance = db.execute("SELECT balance FROM users WHERE id=?", (pay["user_id"],)).fetchone()[0]
+    text = (f"🎉 {pay['amount']} TK যোগ হয়েছে!\n💰 Balance: {balance} TK" if action == "ok"
+            else "❌ Payment approve হয়নি। Admin-এর সাথে যোগাযোগ করুন।")
+    try:
+        send(pay["chat_id"], text, pay["bc_id"])
+    except Exception:
+        send(OWNER_ID, f"⚠️ User {pay['user_id']}-কে মেসেজ যায়নি।")
+    api("answerCallbackQuery", callback_query_id=q["id"], text=status)
+    send(OWNER_ID, f"Payment #{i}: {status}")
+    if action == "ok":
+        backup()
 
 def handle(update):
+    if "callback_query" in update:
+        return button(update["callback_query"])
     m = update.get("business_message")
     if m:
-        # শুধু User-এর মেসেজ
         if m.get("from", {}).get("id") != m["chat"]["id"] or m["chat"]["id"] == OWNER_ID:
             return
-        # অন্য কেউ এই বট যুক্ত করলে কাজ করবে না
-        conn = api("getBusinessConnection", business_connection_id=m["business_connection_id"])
-        if conn["user"]["id"] == OWNER_ID:
-            customer(m)
+        bc = m["business_connection_id"]
+        if api("getBusinessConnection", business_connection_id=bc)["user"]["id"] == OWNER_ID:
+            customer(m, bc)
         return
 
     m = update.get("message")
-    if not m or m["chat"]["type"] != "private":
+    if not m or "from" not in m or m["from"].get("is_bot"):
         return
     user, text = m["from"]["id"], m.get("text", "").strip()
+    private = m["chat"]["type"] == "private"
     if not OWNER_ID:
-        send(user, f"আপনার ID: {user}\nএটা OWNER_ID-তে বসান।")
-    elif user == OWNER_ID and len(text) > 1 and text[0].lower() == "n" and text[1].isalpha():
-        answer = admin(text)
-        if answer:
-            send(user, answer)
+        if private:
+            send(user, f"আপনার ID: {user}\nএটা OWNER_ID-তে বসান।")
+    elif private and user == OWNER_ID:
+        if m.get("document") and m.get("caption", "").strip().lower() == "nrestore":
+            restore(m["document"]["file_id"])
+            send(user, "✅ Data restore হয়েছে।")
+        elif text == "/start":
+            send(user, PANEL)
+        elif len(text) > 1 and text[0].lower() == "n" and text[1].isalpha():
+            answer = admin(text)
+            if answer:
+                send(user, answer)
+    else:
+        customer(m)
 
 def main():
     log.info("TOPVEX BOT ONLINE: @%s", api("getMe")["username"])
+    started = False
     offset = 0
     while True:
         try:
+            if OWNER_ID and not started:
+                started = True
+                if not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+                    send(OWNER_ID, "ℹ️ User data খালি। আগের backup থাকলে সেটা caption nrestore দিয়ে পাঠান।")
+                elif get_meta("version") != VERSION:
+                    broadcast(NEWS)
+                    set_meta("version", VERSION)
+            # ২৩ ঘণ্টা পর পর auto backup
+            if (OWNER_ID and time.time() - float(get_meta("last_backup") or 0) >= 23 * 3600
+                    and db.execute("SELECT 1 FROM users LIMIT 1").fetchone()):
+                backup()
             for u in api("getUpdates", offset=offset, timeout=30,
-                         allowed_updates=["message", "business_message"]):
+                         allowed_updates=["message", "business_message", "callback_query"]):
                 offset = u["update_id"] + 1
                 try:
                     handle(u)
                 except Exception as e:
+                    db.rollback()
                     log.error("Command failed: %s", str(e).replace(BOT_TOKEN, "***"))
         except Exception as e:
             log.error("Connection: %s", str(e).replace(BOT_TOKEN, "***"))
