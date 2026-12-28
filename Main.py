@@ -1,4 +1,5 @@
 import ast
+import json
 import logging
 import operator
 import os
@@ -761,7 +762,8 @@ npreview
 ncalc 500
 nbroadcast লেখা
 nbackup
-(restore: file পাঠান, caption: nrestore)"""
+♻️ Restore: backup file-এর নিচের button চাপুন
+(অথবা file-এ reply করে nrestore)"""
 
 RUNNABLE = ("nrate", "nuc", "nshell", "npay", "nbalance", "nstatus", "nbuy", "norder", "nhelp", "noffer", "ncalc", "nadd", "nrefer")
 
@@ -956,6 +958,14 @@ def admin(text):
     return None
 
 # ───── BACKUP / BROADCAST ─────
+def restore_buttons(confirm_step=False):
+    if confirm_step:
+        row = [{"text": "✅ হ্যাঁ, Restore", "callback_data": "rsyes"},
+               {"text": "❌ না", "callback_data": "rsno"}]
+    else:
+        row = [{"text": "♻️ Restore", "callback_data": "rs"}]
+    return {"inline_keyboard": [row]}
+
 def backup():
     set_meta("last_backup", time.time())
     copy = sqlite3.connect("backup.db")
@@ -963,7 +973,8 @@ def backup():
     copy.close()
     with open("backup.db", "rb") as f:
         r = requests.post(API + "sendDocument", timeout=60,
-                          data={"chat_id": OWNER_ID, "caption": f"🗄 Backup {nice()}"},
+                          data={"chat_id": OWNER_ID, "caption": f"🗄 Backup {nice()}",
+                                "reply_markup": json.dumps(restore_buttons())},
                           files={"document": ("topvex_backup.db", f)}).json()
     if not r.get("ok"):
         raise RuntimeError(r.get("description"))
@@ -978,10 +989,31 @@ def restore(file_id):
     try:
         for table in ("settings", "prices", "orders", "users", "grps", "payments"):
             src.execute(f"SELECT 1 FROM {table} LIMIT 1")
+        # খালি backup দিয়ে আসল data যেন মুছে না যায়
+        if not src.execute("SELECT 1 FROM users LIMIT 1").fetchone() and one("SELECT COUNT(*) FROM users"):
+            raise ValueError("এই backup-এ কোনো User নেই, তাই Restore করা হয়নি।")
+        db.commit()
         src.backup(db)
     finally:
         src.close()
     migrate()
+
+def do_restore(document):
+    if not document:
+        return send(OWNER_ID, "❌ Backup file পাওয়া যায়নি।\n\ntopvex_backup.db file-টার উপর reply করে লিখুন: nrestore\n"
+                              "(\"Backup পাঠানো হলো\" লেখায় reply করলে হবে না)")
+    try:
+        restore(document["file_id"])
+    except ValueError as e:
+        return send(OWNER_ID, f"❌ {e}")
+    except Exception as e:
+        db.rollback()
+        log.error("Restore failed: %s", str(e).replace(BOT_TOKEN, "***"))
+        return send(OWNER_ID, f"❌ Restore হয়নি ({type(e).__name__})। সঠিক backup file দিন।")
+    send(OWNER_ID, f"✅ Data restore হয়েছে।\n\n👥 User: {one('SELECT COUNT(*) FROM users')}\n"
+                   f"📦 Order: {one('SELECT COUNT(*) FROM orders')}\n"
+                   f"👛 মোট Balance: {one('SELECT SUM(balance) FROM users')} TK")
+    announce()
 
 def broadcast(msg):
     targets = [(r["id"], r["bc_id"], r["name"]) for r in db.execute("SELECT * FROM users")]
@@ -1200,6 +1232,15 @@ def button(q):
 
     if user != OWNER_ID:
         return answer()
+    if action in ("rs", "rsyes", "rsno"):  # backup file-এর Restore button
+        answer()
+        api("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"],
+            reply_markup=restore_buttons(action == "rs"))
+        if action == "rs":
+            return send(OWNER_ID, "⚠️ এই backup-এর পরের সব data মুছে যাবে।\nনিশ্চিত হলে file-এর নিচে \"হ্যাঁ, Restore\" চাপুন।")
+        if action == "rsyes":
+            do_restore(msg.get("document"))
+        return
     if action in ("os", "oc"):
         result = finish_order(int(value), "Success" if action == "os" else "Cancelled")
         answer()
@@ -1257,10 +1298,9 @@ def handle(update):
         if private:
             send(user, f"আপনার ID: {user}\nএটা OWNER_ID-তে বসান।")
     elif private and user == OWNER_ID:
-        if m.get("document") and m.get("caption", "").strip().lower() == "nrestore":
-            restore(m["document"]["file_id"])
-            send(user, "✅ Data restore হয়েছে।")
-            announce()
+        if (m.get("caption") or text).strip().lower() in ("nrestore", "/nrestore"):
+            # caption সহ file, অথবা backup file-এ reply
+            do_restore(m.get("document") or m.get("reply_to_message", {}).get("document"))
         elif text == "/start":
             send(user, PANEL)
         elif text and get_meta("await_code") and not re.match(r"n[a-z]+(\s|$)", text.lower()):
