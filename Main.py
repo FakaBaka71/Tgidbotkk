@@ -52,7 +52,7 @@ UC = {"uc20": 21, "uc36": 36, "uc80": 77, "uc160": 154, "uc161": 155, "uc405": 3
       "uc800": 768, "uc810": 778, "uc1625": 1560, "uc2000": 1950}
 SHELL = {"lite": 42, "lv6": 41, "lv10": 70, "lv15": 70, "lv20": 70, "lv25": 70, "lv30": 100}
 
-CATS = {"diamond": "💎 Diamond", "uc": "🆄🅲 UC", "shell": "𖦹 Level Up"}
+CATS = {"diamond": "💎 Diamond", "uc": "🆄🅲 UC", "shell": "𖦹 Shell / Level Up"}
 
 OLD_HELP_MARK = "6️⃣ norder UID Package"
 
@@ -93,7 +93,7 @@ DEFAULTS = {
     "payment": """▔▔▔▔▔▔▔▔▔▔▔▔▔
 💢 𝙏𝙃𝙀 𝘽𝘼𝙉𝙆 💢
 
-💰: 01405004503
+💰: +8801405004503
 
 ✅ (বিকাশ পার্সোনাল) ✅ 🫡
 
@@ -239,11 +239,23 @@ def marks(text, code=None):
         found.append({"type": "code", "offset": start, "length": size})
     return found
 
-def send(chat_id, text, bc_id=None, buttons=None, code=None):
+clicked = None  # যে message-এর button চাপা হয়েছে: (chat_id, message_id)
+
+def send(chat_id, text, bc_id=None, buttons=None, code=None, new=False):
+    global clicked
     extra = {"business_connection_id": bc_id} if bc_id else {}
     if buttons:
         extra["reply_markup"] = {"inline_keyboard": [
             [{"text": t, "callback_data": d} for t, d in row] for row in buttons]}
+    if clicked and clicked[0] == chat_id and not new:  # নতুন message না পাঠিয়ে আগেরটাই বদলায়
+        message_id, clicked = clicked[1], None
+        try:
+            api("editMessageText", chat_id=chat_id, message_id=message_id, text=text,
+                entities=marks(text, code), **extra)
+            return
+        except RuntimeError as e:
+            if "not modified" in str(e):
+                return
     try:
         api("sendMessage", chat_id=chat_id, text=text, entities=marks(text, code), **extra)
     except RuntimeError:
@@ -253,6 +265,8 @@ def send(chat_id, text, bc_id=None, buttons=None, code=None):
         api("sendMessage", chat_id=chat_id, text=text, entities=marks(text, code), **extra)
 
 def animate(chat, text, bc=None):
+    if clicked and clicked[0] == chat:
+        return send(chat, text, bc)
     extra = {"business_connection_id": bc} if bc else {}
     try:
         mid = api("sendMessage", chat_id=chat, text="🐸 ▰▱▱▱", **extra)["message_id"]
@@ -626,7 +640,7 @@ def place_order(chat, user, package, uid, price, bc):
                    + ("" if uc else f"🎮 UID: {uid}\n")
                    + f"📦 {label(package)}\n💰 {price} TK\n🕘 {nice()}\n\n"
                    + (f"ncode {i} UC-CODE" if uc else f"nsuccess {i}\nncancel {i}"),
-         buttons=[[("📤 UC দিন" if uc else "✅ Success", f"os:{i}"), ("❌ Cancel", f"oc:{i}")]])
+         buttons=[[("📤 UC দিন" if uc else "✅ Success", f"os:{i}"), ("❌ Cancel", f"oc:{i}")]], new=True)
     text = order_text("order", {"id": i, "uid": uid, "package": package})
     animate(chat, f"{text}\n\n💸 কাটা হয়েছে: {price} TK\n💰 বাকি: {have - price} TK\n🕘 {nice()}", bc)
 
@@ -1191,6 +1205,15 @@ def owner_in_inbox(m, bc):
         run_command(chat, chat, text, bc)
 
 def button(q):
+    global clicked
+    clicked = None
+    try:
+        press(q)
+    finally:
+        clicked = None
+
+def press(q):
+    global clicked
     user, data = q["from"]["id"], q.get("data", "")
     msg = q.get("message") or {}
     chat = msg.get("chat", {}).get("id", user)
@@ -1210,6 +1233,8 @@ def button(q):
         register(user, name, chat, chat == user, bc)
         if banned(user):
             return
+        if msg.get("message_id"):
+            clicked = (chat, msg["message_id"])
         if action in ("menu", "cat", "cx"):  # Back / বাতিল
             clear_draft(user, chat)
             drop_unpaid(user)
