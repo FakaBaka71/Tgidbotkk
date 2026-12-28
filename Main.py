@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-# Token কোডে লিখবেন না: Environment Variable অথবা পাশের token.txt ফাইলে রাখুন
+# নতুন Token নিচের খালি "" এর মধ্যে বসান, অথবা পাশের token.txt ফাইলে রাখুন
 BOT_TOKEN = os.getenv("BOT_TOKEN", "9005655764:AAFciRPdBZE0DXcNhUkh9PMLbEOszEc-cjY").strip()
 if not BOT_TOKEN and os.path.exists("token.txt"):
     with open("token.txt", encoding="utf-8") as f:
@@ -172,7 +172,9 @@ def migrate():
                              ("payments", "trx", "TEXT"), ("payments", "file_id", "TEXT"),
                              ("payments", "reminded", "INTEGER DEFAULT 0"), ("orders", "reminded", "INTEGER DEFAULT 0"),
                              ("orders", "cost", "INTEGER"), ("users", "banned", "INTEGER DEFAULT 0"),
-                             ("users", "ref_by", "INTEGER"), ("users", "ref_paid", "INTEGER DEFAULT 0")):
+                             ("users", "ref_by", "INTEGER"), ("users", "ref_paid", "INTEGER DEFAULT 0"),
+                             ("orders", "code", "TEXT"), ("payments", "package", "TEXT"),
+                             ("payments", "price", "INTEGER")):
         if col not in columns(table):
             db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
     if not db.execute("SELECT 1 FROM prices LIMIT 1").fetchone():
@@ -219,29 +221,35 @@ def api(method, **data):
 COPYABLE = re.compile(
     r"(?<![A-Za-z0-9_])n(?:start|help|rates|rate|uc|shell|buy|calc|pay|balance|addprice|add|status|orders|order"
     r"|success|cancel|settings|view|set|reset|preview|price|delprice|adjust|stats|users|user|bal|broadcast|backup"
-    r"|restore|panel|offersend|offer|cost|shop|ban|unban|refbonus|refer|discount|fee|off|on|run|msg)"
+    r"|restore|panel|offersend|offer|cost|shop|ban|unban|refbonus|refer|discount|fee|off|on|run|msg|code)"
     r"(?![A-Za-z0-9_])(?:[ \t]+(?:[+-]?[0-9]+(?:\.[0-9]+)?|uc[0-9]+(?:x[0-9]+)?|lv[0-9]+|lite|UID|Package|USER_ID|ID|header)(?![A-Za-z0-9_]))*"
     r"|\+880[0-9]{10}")
 
 def utf16(text):
     return len(text.encode("utf-16-le")) // 2
 
-def marks(text):
-    return [{"type": "code", "offset": utf16(text[:m.start()]), "length": utf16(m.group())}
-            for m in COPYABLE.finditer(text)]
+def marks(text, code=None):
+    found = [{"type": "code", "offset": utf16(text[:m.start()]), "length": utf16(m.group())}
+             for m in COPYABLE.finditer(text)]
+    at = text.find(code) if code else -1
+    if at >= 0:  # UC code-এ চাপ দিলে copy হবে
+        start, size = utf16(text[:at]), utf16(code)
+        found = [e for e in found if e["offset"] + e["length"] <= start or e["offset"] >= start + size]
+        found.append({"type": "code", "offset": start, "length": size})
+    return found
 
-def send(chat_id, text, bc_id=None, buttons=None):
+def send(chat_id, text, bc_id=None, buttons=None, code=None):
     extra = {"business_connection_id": bc_id} if bc_id else {}
     if buttons:
         extra["reply_markup"] = {"inline_keyboard": [
             [{"text": t, "callback_data": d} for t, d in row] for row in buttons]}
     try:
-        api("sendMessage", chat_id=chat_id, text=text, entities=marks(text), **extra)
+        api("sendMessage", chat_id=chat_id, text=text, entities=marks(text, code), **extra)
     except RuntimeError:
         if not buttons:
             raise
         extra.pop("reply_markup")  # button না গেলে শুধু লেখা যাবে
-        api("sendMessage", chat_id=chat_id, text=text, entities=marks(text), **extra)
+        api("sendMessage", chat_id=chat_id, text=text, entities=marks(text, code), **extra)
 
 def animate(chat, text, bc=None):
     extra = {"business_connection_id": bc} if bc else {}
@@ -453,7 +461,8 @@ def remind():
         rows = db.execute(f"SELECT * FROM {table} WHERE status='Pending' AND reminded=0 AND date<?", (limit,)).fetchall()
         for r in rows:
             if table == "orders":
-                buttons = [[("✅ Success", f"os:{r['id']}"), ("❌ Cancel", f"oc:{r['id']}")]]
+                ok = "📤 UC দিন" if category(r["package"]) == "uc" else "✅ Success"
+                buttons = [[(ok, f"os:{r['id']}"), ("❌ Cancel", f"oc:{r['id']}")]]
             else:
                 buttons = [[("✅ Approve", f"ok:{r['id']}"), ("❌ Reject", f"no:{r['id']}")]]
             send(OWNER_ID, f"⏰ {title} #{r['id']} ১৫ মিনিটের বেশি Pending\n🕘 {nice(r['date'])}", buttons=buttons)
@@ -532,9 +541,10 @@ def show_menu(chat, bc):
 
 def show_products(chat, cat, bc):
     items = [(f"{label(p)} • {get_price(p)}৳{' 🔥' if discount(p) else ''}", f"p:{p}") for p in products(cat)]
+    back = [("⬅️ Back", "menu")]
     if not items:
-        return send(chat, "😔 এখন কোনো Product নেই।", bc)
-    send(chat, rate_list(cat), bc, [items[i:i + 2] for i in range(0, len(items), 2)])
+        return send(chat, "😔 এখন কোনো Product নেই।", bc, [back])
+    send(chat, rate_list(cat), bc, [items[i:i + 2] for i in range(0, len(items), 2)] + [back])
 
 def get_draft(user, chat):
     row = db.execute("SELECT * FROM drafts WHERE user_id=? AND chat_id=?", (user, chat)).fetchone()
@@ -544,12 +554,19 @@ def clear_draft(user, chat):
     db.execute("DELETE FROM drafts WHERE user_id=? AND chat_id=?", (user, chat))
     db.commit()
 
+def drop_unpaid(user):
+    """UC-র অসম্পূর্ণ payment বাদ (Admin-এর কাছে যাওয়া payment বাদ হয় না)।"""
+    db.execute("DELETE FROM payments WHERE user_id=? AND status IN ('Waiting','Trx') AND package IS NOT NULL", (user,))
+    db.commit()
+
 def select(chat, user, package, bc, uid=""):
     if shop_closed():
         return send(chat, closed_text(), bc)
     price = get_price(package)
     if price is None:
         return send(chat, "😔 এই Package এখন নেই।\nদেখতে: nbuy", bc)
+    if category(package) == "uc":  # UC-তে UID লাগে না
+        uid = "-"
     db.execute("INSERT OR REPLACE INTO drafts VALUES (?,?,?,?,?,?)",
                (user, chat, package, uid, price, time.time()))
     db.commit()
@@ -557,16 +574,17 @@ def select(chat, user, package, bc, uid=""):
         return review(chat, user, bc)
     saved = []
     for r in db.execute("SELECT uid, package FROM orders WHERE user_id=? AND status='Success' ORDER BY id DESC", (user,)):
-        same_game = (category(r["package"]) == "uc") == (category(package) == "uc")
-        if same_game and r["uid"] not in saved and len(saved) < 3:
+        if category(r["package"]) != "uc" and r["uid"] not in saved and len(saved) < 3:
             saved.append(r["uid"])
     send(chat, f"✅ Selected: {label(package)}\n💰 দাম: {price} TK\n\n🎮 এবার আপনার UID লিখুন"
                + (" অথবা আগের UID চাপুন" if saved else "") + "\n(বাতিল করতে: cancel)", bc,
-         [[(f"🎮 {u}", f"u:{u}")] for u in saved] or None)
+         [[(f"🎮 {u}", f"u:{u}")] for u in saved] + [[("⬅️ Back", f"cat:{category(package)}")]])
 
 def review(chat, user, bc):
     d = get_draft(user, chat)
     have = one("SELECT balance FROM users WHERE id=?", user)
+    if category(d["package"]) == "uc":
+        return review_uc(chat, user, d, have, bc)
     send(chat, f"""🔎 Review করুন, সব ঠিক আছে তো?
 ━━━━━━━━━━━━━━
 📦 Package: {label(d['package'])}
@@ -577,7 +595,39 @@ def review(chat, user, bc):
 ━━━━━━━━━━━━━━
 ঠিক থাকলে Order Now চাপুন
 (অথবা লিখুন: ok / edit / cancel)""", bc,
-         [[("✅ Order Now", "go")], [("✏️ UID বদলান", "ed"), ("❌ বাতিল", "cx")]])
+         [[("✅ Order Now", "go")], [("✏️ UID বদলান", "ed"), ("❌ বাতিল", "cx")],
+          [("⬅️ Back", f"cat:{category(d['package'])}")]])
+
+def review_uc(chat, user, d, have, bc):
+    price, name = d["price"], label(d["package"])
+    back = [("⬅️ Back", "cat:uc"), ("❌ বাতিল", "cx")]
+    if have >= price:
+        return send(chat, f"🔎 {name}\n💰 দাম: {price} TK\n👛 Balance: {have} TK\n\nনিতে Buy Now চাপুন 👇",
+                    bc, [[("✅ Buy Now", "go")], back])
+    need = price - have
+    db.execute("DELETE FROM payments WHERE user_id=? AND status IN ('Waiting','Trx')", (user,))
+    db.execute("INSERT INTO payments (user_id, chat_id, bc_id, amount, date, package, price) VALUES (?,?,?,?,?,?,?)",
+               (user, chat, bc, need, stamp(), d["package"], price))
+    db.commit()
+    send(chat, f"✅ {name} — {price} TK\n📲 Send Money করুন: {pay_amount(need)} TK (charge সহ)\n\n"
+               f"{setting('payment')}\n\n📸 Payment করে Screenshot এই chat-এ দিন।", bc, [back])
+
+def place_order(chat, user, package, uid, price, bc):
+    have = one("SELECT balance FROM users WHERE id=?", user)
+    change_balance(user, -price)
+    i = db.execute("INSERT INTO orders (user_id, chat_id, bc_id, uid, package, date, price) VALUES (?,?,?,?,?,?,?)",
+                   (user, chat, bc, uid, package, stamp(), price)).lastrowid
+    db.execute("UPDATE orders SET cost=(SELECT cost FROM costs WHERE package=?) WHERE id=?", (package, i))
+    db.commit()
+    name = one("SELECT name FROM users WHERE id=?", user)
+    uc = category(package) == "uc"
+    send(OWNER_ID, f"🔔 New Order #{i} (টাকা কাটা হয়েছে)\n\n👤 {name} ({user})\n"
+                   + ("" if uc else f"🎮 UID: {uid}\n")
+                   + f"📦 {label(package)}\n💰 {price} TK\n🕘 {nice()}\n\n"
+                   + (f"ncode {i} UC-CODE" if uc else f"nsuccess {i}\nncancel {i}"),
+         buttons=[[("📤 UC দিন" if uc else "✅ Success", f"os:{i}"), ("❌ Cancel", f"oc:{i}")]])
+    text = order_text("order", {"id": i, "uid": uid, "package": package})
+    animate(chat, f"{text}\n\n💸 কাটা হয়েছে: {price} TK\n💰 বাকি: {have - price} TK\n🕘 {nice()}", bc)
 
 def confirm(chat, user, bc):
     d = get_draft(user, chat)
@@ -595,31 +645,28 @@ def confirm(chat, user, bc):
         return send(chat, f"😊 আর {need} TK লাগবে।\n📲 পাঠান: {pay_amount(need)} TK (charge সহ)\n\n"
                           f"তারপর লিখুন: nadd {need}\nBalance যোগ হলে ok লিখুন।", bc)
     clear_draft(user, chat)
-    change_balance(user, -price)
-    i = db.execute("INSERT INTO orders (user_id, chat_id, bc_id, uid, package, date, price) VALUES (?,?,?,?,?,?,?)",
-                   (user, chat, bc, d["uid"], d["package"], stamp(), price)).lastrowid
-    db.execute("UPDATE orders SET cost=(SELECT cost FROM costs WHERE package=?) WHERE id=?", (d["package"], i))
-    db.commit()
-    name = one("SELECT name FROM users WHERE id=?", user)
-    send(OWNER_ID, f"🔔 New Order #{i} (টাকা কাটা হয়েছে)\n\n👤 {name} ({user})\n🎮 UID: {d['uid']}\n"
-                   f"📦 {label(d['package'])}\n💰 {price} TK\n🕘 {nice()}\n\nnsuccess {i}\nncancel {i}",
-         buttons=[[("✅ Success", f"os:{i}"), ("❌ Cancel", f"oc:{i}")]])
-    text = order_text("order", {"id": i, "uid": d["uid"], "package": d["package"]})
-    animate(chat, f"{text}\n\n💸 কাটা হয়েছে: {price} TK\n💰 বাকি: {have - price} TK\n🕘 {nice()}", bc)
+    drop_unpaid(user)
+    place_order(chat, user, d["package"], d["uid"], price, bc)
 
 def order_text(key, order):
     text = setting(key)
+    if category(order["package"]) == "uc":
+        text = "\n".join(line for line in text.split("\n") if "{uid}" not in line)
     values = {"id": order["id"], "uid": order["uid"], "package": label(order["package"])}
     for name, value in values.items():
         text = text.replace("{" + name + "}", str(value))
     return text
 
-def finish_order(order_id, status):
+def finish_order(order_id, status, code=""):
     order = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
     if not order:
         return "❌ Order not found."
     if order["status"] != "Pending":
         return "⚠️ Already processed."
+    if status == "Success" and category(order["package"]) == "uc":
+        return deliver_uc(order, code)
+    if get_meta("await_code") == str(order_id):
+        set_meta("await_code", "")
     db.execute("UPDATE orders SET status=?, done=? WHERE id=?", (status, stamp(), order_id))
     if status == "Cancelled":
         change_balance(order["user_id"], order["price"] or 0)
@@ -636,6 +683,24 @@ def finish_order(order_id, status):
     except Exception as e:
         return f"✅ #{order_id}: {status}\n⚠️ User-কে মেসেজ যায়নি ({type(e).__name__})"
     return f"✅ Order #{order_id}: {status}\n🕘 {nice()}"
+
+def deliver_uc(order, code):
+    i = order["id"]
+    if not code:
+        set_meta("await_code", i)
+        return f"📤 Order #{i} ({label(order['package'])})\nএখন UC code লিখে পাঠান। বাদ দিতে: cancel"
+    try:
+        send(order["chat_id"],
+             f"🎉 আপনার UC Delivery হয়ে গেছে!\n━━━━━━━━━━━━━━\n🆔 Order: #{i}\n📦 {label(order['package'])}\n\n"
+             f"🎁 আপনার Code (চাপ দিলে Copy):\n{code}\n\n⚠️ Code কাউকে দেখাবেন না।\n━━━━━━━━━━━━━━\n"
+             f"💎 TᴏᴘVᴇx-এর সাথে থাকার জন্য ধন্যবাদ ❤️\n🕘 {nice()}", order["bc_id"], code=code)
+    except Exception as e:  # code না গেলে order Pending থাকবে
+        return f"❌ Code যায়নি ({type(e).__name__})। আবার দিন: ncode {i} UC-CODE"
+    db.execute("UPDATE orders SET status='Success', done=?, code=? WHERE id=?", (stamp(), code, i))
+    db.commit()
+    set_meta("await_code", "")
+    pay_referrer(order["user_id"])
+    return f"✅ Order #{i}: UC Delivery হয়েছে।"
 
 def adjust_balance(uid, amount):
     row = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
@@ -677,6 +742,7 @@ norders
 nstats — বিক্রির হিসাব
 nsuccess ID
 ncancel ID
+ncode ID UC-CODE
 
 👥 USER (ID দিয়ে)
 nusers
@@ -706,6 +772,11 @@ def admin(text):
 
     if cmd == "panel":
         return PANEL
+    if cmd == "code":
+        parts = command.split(None, 2)
+        if len(parts) != 3 or not parts[1].isdecimal():
+            return "❌ Example: ncode 5 ABCD-1234"
+        return finish_order(int(parts[1]), "Success", parts[2].strip())
     if cmd == "calc":
         return calc(command[4:])
     if cmd == "stats":
@@ -878,8 +949,10 @@ def admin(text):
         return finish_order(int(args[1]), "Success" if cmd == "success" else "Cancelled")
     if cmd == "orders":
         rows = db.execute("SELECT * FROM orders WHERE status='Pending' ORDER BY id DESC LIMIT 20").fetchall()
-        return "\n\n".join(f"#{r['id']} | {label(r['package'])} | {r['price']} TK\n🎮 {r['uid']}\n🕘 {nice(r['date'])}"
-                           f"\nnsuccess {r['id']}" for r in rows) or "📦 No pending orders."
+        return "\n\n".join(
+            f"#{r['id']} | {label(r['package'])} | {r['price']} TK\n"
+            + ("" if category(r["package"]) == "uc" else f"🎮 {r['uid']}\n")
+            + f"🕘 {nice(r['date'])}\nnsuccess {r['id']}" for r in rows) or "📦 No pending orders."
     return None
 
 # ───── BACKUP / BROADCAST ─────
@@ -970,7 +1043,8 @@ def run_command(chat, user, text, bc=None):
     elif cmd == "nstatus":
         rows = db.execute("SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 5", (user,)).fetchall()
         send(chat, "\n\n".join(f"{ICONS.get(r['status'], '•')} #{r['id']} | {label(r['package'])} | {r['status']}\n"
-                               f"🕘 {nice(r['done'] or r['date'])}" for r in rows)
+                               f"🕘 {nice(r['done'] or r['date'])}"
+                               + (f"\n🎁 {r['code']}" if r["code"] and chat == user else "") for r in rows)
              or "📦 এখনো কোনো অর্ডার নেই।\nOrder করতে: nbuy", bc)
     elif cmd in ("nbuy", "norder"):
         if len(args) == 1:
@@ -994,9 +1068,12 @@ def submit_payment(chat, name, user, pay, trx, bc):
     if db.execute("SELECT 1 FROM payments WHERE trx=? AND status IN ('Pending','Approved')", (trx,)).fetchone():
         return send(chat, "😔 এই TrxID আগে ব্যবহার হয়েছে। সঠিক TrxID দিন।", bc)
     i = pay["id"]
+    product = f"📦 {label(pay['package'])} (Approve দিলে order হবে)\n" if pay["package"] else ""
+    if pay["package"]:
+        clear_draft(user, chat)
     api("sendPhoto", chat_id=OWNER_ID, photo=pay["file_id"],
         caption=f"💳 Payment #{i}\n👤 {name} ({user})\n🧾 TrxID: {trx}\n💰 যোগ হবে: {pay['amount']} TK\n"
-                f"📲 আসার কথা: {pay_amount(pay['amount'])} TK\n🕘 {nice()}\n\n"
+                f"📲 আসার কথা: {pay_amount(pay['amount'])} TK\n{product}🕘 {nice()}\n\n"
                 f"⚠️ বিকাশে TrxID ও টাকা মিলিয়ে Approve দিন।",
         reply_markup={"inline_keyboard": [[{"text": "✅ Approve", "callback_data": f"ok:{i}"},
                                            {"text": "❌ Reject", "callback_data": f"no:{i}"}]]})
@@ -1037,8 +1114,9 @@ def customer(m, bc=None):
         word = text.lower()
         if word == "cancel":
             clear_draft(user, chat)
+            drop_unpaid(user)
             return send(chat, "❌ Order বাতিল।", bc)
-        if re.fullmatch(r"[0-9]{5,15}", text):
+        if re.fullmatch(r"[0-9]{5,15}", text) and category(draft["package"]) != "uc":
             return select(chat, user, draft["package"], bc, text)
         if draft["uid"] and word == "ok":
             return confirm(chat, user, bc)
@@ -1065,12 +1143,13 @@ def owner_in_inbox(m, bc):
     cmd = args[0].lower()
     register(chat, m["chat"].get("first_name", ""), chat, True, bc)
     draft = get_draft(chat, chat)
-    if draft and re.fullmatch(r"[0-9]{5,15}", text):  # আপনি UID লিখলে
+    if draft and re.fullmatch(r"[0-9]{5,15}", text) and category(draft["package"]) != "uc":  # আপনি UID লিখলে
         select(chat, chat, draft["package"], bc, text)
     elif draft and cmd == "nok":  # শুধু "ok" লিখলে order হবে না
         confirm(chat, chat, bc)
     elif draft and cmd == "cancel":
         clear_draft(chat, chat)
+        drop_unpaid(chat)
         send(chat, "❌ Order বাতিল।", bc)
     elif cmd == "nbal" and len(args) == 2 and re.fullmatch(r"[+-]?[0-9]{1,7}", args[1]):
         send(OWNER_ID, adjust_balance(chat, int(args[1])))
@@ -1089,7 +1168,7 @@ def button(q):
     def answer(text=""):
         api("answerCallbackQuery", callback_query_id=q["id"], text=text)
 
-    if action in ("cat", "p", "go", "ed", "cx", "u"):  # customer button
+    if action in ("menu", "cat", "p", "go", "ed", "cx", "u"):  # customer button
         answer()
         name = q["from"].get("first_name", "")
         if bc and user != chat:  # আপনি user-এর inbox-এ button চাপলে ওই user-এর হয়ে কাজ হবে
@@ -1099,6 +1178,13 @@ def button(q):
         register(user, name, chat, chat == user, bc)
         if banned(user):
             return
+        if action in ("menu", "cat", "cx"):  # Back / বাতিল
+            clear_draft(user, chat)
+            drop_unpaid(user)
+        if action == "menu":
+            return show_menu(chat, bc)
+        if action == "cx":
+            return send(chat, "❌ Order বাতিল।", bc, [[("⬅️ Back", "menu")]])
         if action == "cat" and value in CATS:
             return show_products(chat, value, bc)
         if action == "p":
@@ -1110,10 +1196,7 @@ def button(q):
             return select(chat, user, draft["package"], bc, value)
         if action == "go":
             return confirm(chat, user, bc)
-        if action == "ed":
-            return select(chat, user, draft["package"], bc)
-        clear_draft(user, chat)
-        return send(chat, "❌ Order বাতিল।", bc)
+        return select(chat, user, draft["package"], bc)
 
     if user != OWNER_ID:
         return answer()
@@ -1130,15 +1213,19 @@ def button(q):
     if action == "ok":
         change_balance(pay["user_id"], pay["amount"])
     db.commit()
+    answer(status)
     balance = one("SELECT balance FROM users WHERE id=?", pay["user_id"])
     text = (f"🎉 {pay['amount']} TK যোগ হয়েছে\n💰 Balance: {balance} TK\n\n🛒 Order করতে: nbuy"
             if action == "ok" else
             f"😔 {pay['amount']} TK-এর Payment approve হয়নি।\nভুল হলে Admin: @Noman_Khan10")
     try:
-        send(pay["chat_id"], f"{text}\n🕘 {nice()}", pay["bc_id"])
+        package = pay["package"]
+        if action == "ok" and package and get_price(package) == pay["price"] and balance >= pay["price"]:
+            place_order(pay["chat_id"], pay["user_id"], package, "-", pay["price"], pay["bc_id"])  # UC order
+        else:
+            send(pay["chat_id"], f"{text}\n🕘 {nice()}", pay["bc_id"])
     except Exception:
         send(OWNER_ID, f"⚠️ User {pay['user_id']}-কে মেসেজ যায়নি।")
-    answer(status)
     send(OWNER_ID, f"Payment #{value}: {status}\n🕘 {nice()}")
 
 def handle(update):
@@ -1176,6 +1263,12 @@ def handle(update):
             announce()
         elif text == "/start":
             send(user, PANEL)
+        elif text and get_meta("await_code") and not re.match(r"n[a-z]+(\s|$)", text.lower()):
+            if text.lower() == "cancel":
+                set_meta("await_code", "")
+                send(user, "বাদ দেওয়া হলো। Order Pending আছে।")
+            else:  # UC code
+                send(user, finish_order(int(get_meta("await_code")), "Success", text))
         elif len(text) > 1 and text[0].lower() == "n" and text[1].isalpha():
             answer = admin(text)
             if answer:
