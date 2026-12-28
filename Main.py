@@ -1064,7 +1064,15 @@ def owner_in_inbox(m, bc):
         return
     cmd = args[0].lower()
     register(chat, m["chat"].get("first_name", ""), chat, True, bc)
-    if cmd == "nbal" and len(args) == 2 and re.fullmatch(r"[+-]?[0-9]{1,7}", args[1]):
+    draft = get_draft(chat, chat)
+    if draft and re.fullmatch(r"[0-9]{5,15}", text):  # আপনি UID লিখলে
+        select(chat, chat, draft["package"], bc, text)
+    elif draft and cmd == "nok":  # শুধু "ok" লিখলে order হবে না
+        confirm(chat, chat, bc)
+    elif draft and cmd == "cancel":
+        clear_draft(chat, chat)
+        send(chat, "❌ Order বাতিল।", bc)
+    elif cmd == "nbal" and len(args) == 2 and re.fullmatch(r"[+-]?[0-9]{1,7}", args[1]):
         send(OWNER_ID, adjust_balance(chat, int(args[1])))
     elif cmd in ("nsuccess", "ncancel") and len(args) == 2 and args[1].isdecimal():
         send(OWNER_ID, finish_order(int(args[1]), "Success" if cmd == "nsuccess" else "Cancelled"))
@@ -1083,9 +1091,12 @@ def button(q):
 
     if action in ("cat", "p", "go", "ed", "cx", "u"):  # customer button
         answer()
-        if bc and user != chat:
-            return
-        register(user, q["from"].get("first_name", ""), chat, chat == user, bc)
+        name = q["from"].get("first_name", "")
+        if bc and user != chat:  # আপনি user-এর inbox-এ button চাপলে ওই user-এর হয়ে কাজ হবে
+            if user != OWNER_ID:
+                return
+            user, name = chat, msg["chat"].get("first_name", "")
+        register(user, name, chat, chat == user, bc)
         if banned(user):
             return
         if action == "cat" and value in CATS:
