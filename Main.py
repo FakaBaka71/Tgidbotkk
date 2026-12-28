@@ -11,7 +11,7 @@ from telethon import TelegramClient, events
 
 API_ID = 29942245
 API_HASH = os.getenv("API_HASH", "5dc52cafe231f850cc1c77630c258cce")
-PREFIX = ","
+PREFIX = "n"
 
 # =========================
 # DATABASE
