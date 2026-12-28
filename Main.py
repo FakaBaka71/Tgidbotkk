@@ -7,18 +7,16 @@ from datetime import datetime
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
+
 # ━━━━━━━━━━━━━━━━━━━━━
-# CONFIGURATION
+# TOPVEX CONFIG
 # ━━━━━━━━━━━━━━━━━━━━━
 
 API_ID = 29942245
-API_HASH = os.getenv("API_HASH", "5dc52cafe231f850cc1c77630c258cce")
-SESSION = os.getenv("SESSION", "1BVtsOI8Bu3Yls4M5ZXW29z1jx-eOv9AluZ7gO6vIIiF_zgHLzjind0WAlo1_Nf7zUxH0AaW7LphwTBx_2GyLzhklXgeB8ctYxIsa7GU1jymSaRQBueym7I0C9kRBZt2qKShs4ZDwtZn7011qR8aLxH_4r77ctPj2EME0dgEnWku5LKs87vcbKKlIEx95BauICDfub_jaZawBVyq4Qef9wgWPQBAh_G1rfgUHuvldwSO00QttnokLy1QOJtpbVF5_wJUJYw25I1HqSNMYNxCz3LNXtT9ECqSFFyWLUvg6kxYejEJFLwEknf08saj-M6dEhp2HdWHewZnHHPoNZFY3hwNzyCvlINQ=")
-PREFIX = "n"
+API_HASH = os.getenv("API_HASH", "5dc52cafe231f850cc1c77630c258cce").strip()
+SESSION = os.getenv("SESSION", "1BVtsOI8Bu3Yls4M5ZXW29z1jx-eOv9AluZ7gO6vIIiF_zgHLzjind0WAlo1_Nf7zUxH0AaW7LphwTBx_2GyLzhklXgeB8ctYxIsa7GU1jymSaRQBueym7I0C9kRBZt2qKShs4ZDwtZn7011qR8aLxH_4r77ctPj2EME0dgEnWku5LKs87vcbKKlIEx95BauICDfub_jaZawBVyq4Qef9wgWPQBAh_G1rfgUHuvldwSO00QttnokLy1QOJtpbVF5_wJUJYw25I1HqSNMYNxCz3LNXtT9ECqSFFyWLUvg6kxYejEJFLwEknf08saj-M6dEhp2HdWHewZnHHPoNZFY3hwNzyCvlINQ=").strip()
 
-# ━━━━━━━━━━━━━━━━━━━━━
-# LOGGING
-# ━━━━━━━━━━━━━━━━━━━━━
+PREFIX = "n"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -27,6 +25,12 @@ logging.basicConfig(
 
 log = logging.getLogger("TOPVEX")
 
+if not API_HASH or not SESSION:
+    raise SystemExit(
+        "Set API_HASH and SESSION in Environment Variables."
+    )
+
+
 # ━━━━━━━━━━━━━━━━━━━━━
 # DATABASE
 # ━━━━━━━━━━━━━━━━━━━━━
@@ -34,21 +38,17 @@ log = logging.getLogger("TOPVEX")
 db = sqlite3.connect("topvex.db")
 db.row_factory = sqlite3.Row
 
-db.execute("""
+db.executescript("""
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
-)
-""")
+);
 
-db.execute("""
 CREATE TABLE IF NOT EXISTS prices (
     package TEXT PRIMARY KEY,
     price INTEGER
-)
-""")
+);
 
-db.execute("""
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER,
@@ -57,11 +57,12 @@ CREATE TABLE IF NOT EXISTS orders (
     package TEXT,
     status TEXT DEFAULT 'Pending',
     date TEXT
-)
+);
 """)
 
+
 # ━━━━━━━━━━━━━━━━━━━━━
-# PRICE LIST
+# DEFAULT PRICES
 # ━━━━━━━━━━━━━━━━━━━━━
 
 DEFAULT_PRICES = {
@@ -83,17 +84,12 @@ DEFAULT_PRICES = {
     "10120": 6500
 }
 
-for package, price in DEFAULT_PRICES.items():
-    db.execute(
-        "INSERT OR IGNORE INTO prices VALUES (?, ?)",
-        (package, price)
-    )
 
 # ━━━━━━━━━━━━━━━━━━━━━
-# EDITABLE MESSAGES
+# DEFAULT MESSAGES
 # ━━━━━━━━━━━━━━━━━━━━━
 
-DEFAULTS = {
+DEFAULT_SETTINGS = {
 
     "header": "💎 TᴏᴘUᴘ Lɪsᴛ 👈",
 
@@ -121,8 +117,6 @@ DEFAULTS = {
 
     "welcome": """💎 Wᴇʟᴄᴏᴍᴇ Tᴏ TᴏᴘVᴇx
 
-📌 Available Commands
-
 💎 nrate — Diamond Price
 💳 npay — Payment Number
 🛒 norder UID Package — Order
@@ -136,7 +130,7 @@ DEFAULTS = {
 
 ⏳ Sᴛᴀᴛᴜs: Pᴇɴᴅɪɴɢ
 
-📸 পেমেন্ট করে Screenshot দিন।""",
+পেমেন্ট করে Screenshot দিন।""",
 
     "success": """🎉 Oʀᴅᴇʀ Sᴜᴄᴄᴇssғᴜʟ
 
@@ -157,13 +151,21 @@ DEFAULTS = {
 বিস্তারিত জানতে Admin-এর সাথে যোগাযোগ করুন।"""
 }
 
-for key, value in DEFAULTS.items():
+
+for package, amount in DEFAULT_PRICES.items():
+    db.execute(
+        "INSERT OR IGNORE INTO prices VALUES (?, ?)",
+        (package, amount)
+    )
+
+for key, value in DEFAULT_SETTINGS.items():
     db.execute(
         "INSERT OR IGNORE INTO settings VALUES (?, ?)",
         (key, value)
     )
 
 db.commit()
+
 
 # ━━━━━━━━━━━━━━━━━━━━━
 # FUNCTIONS
@@ -178,14 +180,6 @@ def get_setting(key):
     return row["value"] if row else ""
 
 
-def set_setting(key, value):
-    db.execute(
-        "INSERT OR REPLACE INTO settings VALUES (?, ?)",
-        (key, value)
-    )
-    db.commit()
-
-
 def get_price(package):
     row = db.execute(
         "SELECT price FROM prices WHERE package=?",
@@ -196,11 +190,18 @@ def get_price(package):
 
 
 def rate_list():
-    rows = db.execute(
-        "SELECT * FROM prices ORDER BY price ASC"
-    ).fetchall()
+    rows = db.execute("""
+        SELECT * FROM prices
+        ORDER BY
+            CASE
+                WHEN package='weekly' THEN 0
+                WHEN package='monthly' THEN 1
+                ELSE 2
+            END,
+            price
+    """).fetchall()
 
-    message = get_setting("header") + "\n\n"
+    lines = [get_setting("header"), ""]
 
     for row in rows:
         package = row["package"]
@@ -217,23 +218,34 @@ def rate_list():
             name = f"{package} Diamond"
             emoji = "💎"
 
-        message += (
-            f"{emoji} {name} ➪ {row['price']} TK\n"
+        lines.append(
+            f"{emoji} {name} ➪ {row['price']} TK"
         )
 
-    return message + "\n" + get_setting("footer")
+    return (
+        "\n".join(lines)
+        + "\n\n"
+        + get_setting("footer")
+    )
 
 
 def order_message(key, order):
-    message = get_setting(key)
+    text = get_setting(key)
 
     for field in ("id", "uid", "package"):
-        message = message.replace(
+        text = text.replace(
             "{" + field + "}",
             str(order[field])
         )
 
-    return message
+    return text
+
+
+async def reply(event, text):
+    await event.reply(
+        text,
+        parse_mode=None
+    )
 
 
 # ━━━━━━━━━━━━━━━━━━━━━
@@ -241,36 +253,42 @@ def order_message(key, order):
 # ━━━━━━━━━━━━━━━━━━━━━
 
 client = TelegramClient(
-    StringSession(SESSION) if SESSION else "topvex_session",
+    StringSession(SESSION),
     API_ID,
     API_HASH
 )
 
 OWNER_ID = None
 
-VALID_COMMANDS = {
-    "start", "help", "rate", "pay",
-    "order", "status", "panel", "settings",
-    "set", "price", "addprice", "delprice",
-    "success", "cancel", "orders", "stats"
-}
-
-# ━━━━━━━━━━━━━━━━━━━━━
-# COMMAND HANDLER
-# ━━━━━━━━━━━━━━━━━━━━━
 
 @client.on(events.NewMessage)
 async def handler(event):
 
-    if not event.is_private or not event.sender_id:
+    if not event.is_private:
         return
 
-    text = event.raw_text.strip()
+    saved = event.chat_id == OWNER_ID
 
-    if not text.lower().startswith(PREFIX):
+    # নিজের অন্য চ্যাটে পাঠানো মেসেজ
+    # এবং বটের রিপ্লাই Ignore করবে।
+    if event.out and not saved:
         return
 
-    command = text[len(PREFIX):].strip()
+    if event.sender_id == OWNER_ID and not saved:
+        return
+
+    raw = event.raw_text.strip()
+
+    if len(raw) < 2:
+        return
+
+    if raw[0].lower() != PREFIX:
+        return
+
+    if not raw[1].isalpha():
+        return
+
+    command = raw[1:]
     args = command.split()
 
     if not args:
@@ -278,51 +296,51 @@ async def handler(event):
 
     cmd = args[0].lower()
 
-    if cmd not in VALID_COMMANDS:
-        return
-
-    # নিজের পাঠানো command শুধু Saved Messages-এ গ্রহণ করবে।
-    if event.out and event.chat_id != OWNER_ID:
-        return
-
-    is_owner = event.sender_id == OWNER_ID
-
-    log.info("Command: %s", cmd)
+    log.info(
+        "Command: %s | Admin: %s",
+        cmd,
+        saved
+    )
 
     try:
 
-        # ━━━━━━━━━━━━━━━━━━━━━
-        # ADMIN PANEL
-        # ━━━━━━━━━━━━━━━━━━━━━
+        # ━━━━━━━━━━━━━━━━━
+        # ADMIN COMMANDS
+        # ━━━━━━━━━━━━━━━━━
 
-        if is_owner:
+        if saved:
 
             if cmd == "panel":
 
-                await event.reply("""╭━━━━━━━━━━━━━━━━━━
-   👑 TᴏᴘVᴇx Aᴅᴍɪɴ Pᴀɴᴇʟ
-╰━━━━━━━━━━━━━━━━━━
+                await reply(event, """👑 TᴏᴘVᴇx Aᴅᴍɪɴ Pᴀɴᴇʟ
 
 ⚙️ nsettings — Settings
-💎 nprice 610 420 — Change Price
-➕ naddprice 120 90 — Add Package
-🗑 ndelprice 120 — Delete Package
 
-📦 norders — Pending Orders
-📊 nstats — Statistics
-✅ nsuccess 1 — Complete
-❌ ncancel 1 — Cancel
+💎 nprice 610 420
+➕ naddprice 100 80
+🗑 ndelprice 100
 
 ✏️ nset Key Message
 
-💎 Pᴏᴡᴇʀᴇᴅ Bʏ TᴏᴘVᴇx""")
+📦 norders — Pending Orders
+📊 nstats — Statistics
+
+✅ nsuccess ID
+❌ ncancel ID
+
+━━━━━━━━━━━━━━━
+Pᴏᴡᴇʀᴇᴅ Bʏ TᴏᴘVᴇx""")
+
                 return
+
 
             if cmd == "settings":
 
-                message = "⚙️ Eᴅɪᴛᴀʙʟᴇ Sᴇᴛᴛɪɴɢs\n\n"
+                message = (
+                    "⚙️ Eᴅɪᴛᴀʙʟᴇ Sᴇᴛᴛɪɴɢs\n\n"
+                )
 
-                for key in DEFAULTS:
+                for key in DEFAULT_SETTINGS:
                     message += f"➪ {key}\n"
 
                 message += (
@@ -330,93 +348,140 @@ async def handler(event):
                     "nset header 💎 TᴏᴘUᴘ Lɪsᴛ 👈"
                 )
 
-                await event.reply(message)
+                await reply(event, message)
                 return
+
 
             if cmd == "set":
 
                 parts = command.split(None, 2)
 
                 if len(parts) < 3:
-                    await event.reply(
+
+                    await reply(
+                        event,
                         "❌ Example:\n"
                         "nset header 💎 TᴏᴘUᴘ Lɪsᴛ 👈"
                     )
+
                     return
 
                 key = parts[1].lower()
 
-                if key not in DEFAULTS:
-                    await event.reply("❌ Invalid setting.")
+                if key not in DEFAULT_SETTINGS:
+
+                    await reply(
+                        event,
+                        "❌ Invalid setting."
+                    )
+
                     return
 
-                set_setting(key, parts[2])
+                db.execute(
+                    "INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                    (key, parts[2])
+                )
 
-                await event.reply(
+                db.commit()
+
+                await reply(
+                    event,
                     f"✅ {key} updated."
                 )
+
                 return
+
 
             if cmd in ("price", "addprice"):
 
-                if len(args) != 3:
-                    await event.reply(
+                if (
+                    len(args) != 3
+                    or not args[2].isdigit()
+                    or int(args[2]) <= 0
+                    or not args[1].isalnum()
+                ):
+
+                    await reply(
+                        event,
                         f"❌ Example: n{cmd} 610 420"
                     )
+
                     return
 
                 package = args[1].lower()
+                amount = int(args[2])
 
-                try:
-                    price = int(args[2])
+                if (
+                    cmd == "price"
+                    and get_price(package) is None
+                ):
 
-                    if price <= 0:
-                        raise ValueError
-
-                except ValueError:
-                    await event.reply("❌ Invalid price.")
-                    return
-
-                if cmd == "price" and get_price(package) is None:
-                    await event.reply(
+                    await reply(
+                        event,
                         "❌ Package not found."
                     )
+
                     return
 
                 db.execute(
                     "INSERT OR REPLACE INTO prices VALUES (?, ?)",
-                    (package, price)
+                    (package, amount)
                 )
+
                 db.commit()
 
-                await event.reply(
-                    f"✅ {package} ➪ {price} TK"
+                await reply(
+                    event,
+                    f"✅ {package} ➪ {amount} TK"
                 )
+
                 return
+
 
             if cmd == "delprice":
 
                 if len(args) != 2:
-                    await event.reply(
+
+                    await reply(
+                        event,
                         "❌ Example: ndelprice 610"
                     )
+
                     return
 
-                db.execute(
+                cursor = db.execute(
                     "DELETE FROM prices WHERE package=?",
                     (args[1].lower(),)
                 )
+
                 db.commit()
 
-                await event.reply("🗑 Package deleted.")
+                if cursor.rowcount:
+                    await reply(
+                        event,
+                        "🗑 Package deleted."
+                    )
+                else:
+                    await reply(
+                        event,
+                        "❌ Package not found."
+                    )
+
                 return
+
 
             if cmd in ("success", "cancel"):
 
-                if len(args) != 2 or not args[1].isdigit():
-                    await event.reply(
+                if (
+                    len(args) != 2
+                    or not args[1].isdigit()
+                ):
+
+                    await reply(
+                        event,
                         f"❌ Example: n{cmd} 1"
                     )
+
                     return
 
                 order_id = int(args[1])
@@ -427,12 +492,28 @@ async def handler(event):
                 ).fetchone()
 
                 if not order:
-                    await event.reply("❌ Order not found.")
+
+                    await reply(
+                        event,
+                        "❌ Order not found."
+                    )
+
                     return
 
                 if order["status"] != "Pending":
-                    await event.reply("⚠️ Already processed.")
+
+                    await reply(
+                        event,
+                        "⚠️ Already processed."
+                    )
+
                     return
+
+                await client.send_message(
+                    order["chat_id"],
+                    order_message(cmd, order),
+                    parse_mode=None
+                )
 
                 status = (
                     "Success"
@@ -440,46 +521,42 @@ async def handler(event):
                     else "Cancelled"
                 )
 
-                try:
-                    await client.send_message(
-                        order["chat_id"],
-                        order_message(cmd, order)
-                    )
-
-                except Exception as error:
-                    log.exception("Delivery error: %s", error)
-
-                    await event.reply(
-                        "❌ User-কে মেসেজ পাঠানো যায়নি।"
-                    )
-                    return
-
                 db.execute(
                     "UPDATE orders SET status=? WHERE id=?",
                     (status, order_id)
                 )
+
                 db.commit()
 
-                await event.reply(
+                await reply(
+                    event,
                     f"✅ Order #{order_id}: {status}"
                 )
+
                 return
+
 
             if cmd == "orders":
 
-                rows = db.execute(
-                    "SELECT * FROM orders "
-                    "WHERE status='Pending' "
-                    "ORDER BY id DESC LIMIT 30"
-                ).fetchall()
+                rows = db.execute("""
+                    SELECT * FROM orders
+                    WHERE status='Pending'
+                    ORDER BY id DESC
+                    LIMIT 30
+                """).fetchall()
 
                 if not rows:
-                    await event.reply(
+
+                    await reply(
+                        event,
                         "📦 No pending orders."
                     )
+
                     return
 
-                message = "📦 Pᴇɴᴅɪɴɢ Oʀᴅᴇʀs\n\n"
+                message = (
+                    "📦 Pᴇɴᴅɪɴɢ Oʀᴅᴇʀs\n\n"
+                )
 
                 for row in rows:
 
@@ -489,106 +566,111 @@ async def handler(event):
                         f"💎 {row['package']}\n\n"
                     )
 
-                await event.reply(message)
+                await reply(event, message)
                 return
+
 
             if cmd == "stats":
 
-                total = db.execute(
-                    "SELECT COUNT(*) FROM orders"
-                ).fetchone()[0]
+                rows = db.execute("""
+                    SELECT status, COUNT(*) AS total
+                    FROM orders
+                    GROUP BY status
+                """).fetchall()
 
-                success = db.execute(
-                    "SELECT COUNT(*) FROM orders "
-                    "WHERE status='Success'"
-                ).fetchone()[0]
+                counts = {
+                    row["status"]: row["total"]
+                    for row in rows
+                }
 
-                pending = db.execute(
-                    "SELECT COUNT(*) FROM orders "
-                    "WHERE status='Pending'"
-                ).fetchone()[0]
+                total = sum(counts.values())
 
-                cancelled = db.execute(
-                    "SELECT COUNT(*) FROM orders "
-                    "WHERE status='Cancelled'"
-                ).fetchone()[0]
-
-                await event.reply(f"""📊 TᴏᴘVᴇx Sᴛᴀᴛɪsᴛɪᴄs
+                await reply(event, f"""📊 TᴏᴘVᴇx Sᴛᴀᴛɪsᴛɪᴄs
 
 📦 Total: {total}
-✅ Success: {success}
-⏳ Pending: {pending}
-❌ Cancelled: {cancelled}""")
+✅ Success: {counts.get('Success', 0)}
+⏳ Pending: {counts.get('Pending', 0)}
+❌ Cancelled: {counts.get('Cancelled', 0)}""")
+
                 return
 
-        # ━━━━━━━━━━━━━━━━━━━━━
+
+        # ━━━━━━━━━━━━━━━━━
         # USER COMMANDS
-        # ━━━━━━━━━━━━━━━━━━━━━
+        # ━━━━━━━━━━━━━━━━━
 
         if cmd in ("start", "help"):
 
-            await event.reply(
+            await reply(
+                event,
                 get_setting("welcome")
             )
 
+
         elif cmd == "rate":
 
-            await event.reply(rate_list())
+            await reply(
+                event,
+                rate_list()
+            )
+
 
         elif cmd == "pay":
 
-            await event.reply(
+            await reply(
+                event,
                 get_setting("payment")
             )
 
-        elif cmd == "order":
 
-            if len(args) != 3:
+        elif cmd == "order" and not saved:
 
-                await event.reply(
-                    "❌ Example:\n"
-                    "norder 123456789 610"
-                )
+            if (
+                len(args) != 3
+                or not args[1].isdigit()
+            ):
+
+                await reply(event, """❌ Example:
+
+norder 123456789 610""")
+
                 return
 
             uid = args[1]
             package = args[2].lower()
 
-            if not uid.isdigit():
-                await event.reply("❌ Invalid UID.")
-                return
+            amount = get_price(package)
 
-            price = get_price(package)
+            if amount is None:
 
-            if price is None:
-                await event.reply(
+                await reply(
+                    event,
                     "❌ Package not available."
                 )
+
                 return
 
-            cursor = db.execute(
-                "INSERT INTO orders "
-                "(user_id, chat_id, uid, package, date) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (
-                    event.sender_id,
-                    event.chat_id,
-                    uid,
-                    package,
-                    datetime.now().isoformat()
-                )
-            )
+            cursor = db.execute("""
+                INSERT INTO orders
+                (user_id, chat_id, uid, package, date)
+                VALUES (?, ?, ?, ?, ?)
+            """, (
+                event.sender_id,
+                event.chat_id,
+                uid,
+                package,
+                datetime.now().isoformat()
+            ))
 
             db.commit()
 
-            order_id = cursor.lastrowid
-
             order = db.execute(
                 "SELECT * FROM orders WHERE id=?",
-                (order_id,)
+                (cursor.lastrowid,)
             ).fetchone()
 
-            await event.reply(
+            await reply(
+                event,
                 order_message("order", order)
             )
 
@@ -596,31 +678,37 @@ async def handler(event):
                 "me",
                 f"""🔔 Nᴇᴡ Oʀᴅᴇʀ
 
-🆔 Order: #{order_id}
+🆔 Order: #{order['id']}
 🎮 UID: {uid}
 💎 Package: {package}
-💰 Price: {price} TK
+💰 Price: {amount} TK
 
 📸 Screenshot দেখে পেমেন্ট যাচাই করুন।
 
-nsuccess {order_id}
-ncancel {order_id}"""
+nsuccess {order['id']}
+ncancel {order['id']}""",
+                parse_mode=None
             )
 
-        elif cmd == "status":
 
-            rows = db.execute(
-                "SELECT * FROM orders "
-                "WHERE user_id=? "
-                "ORDER BY id DESC LIMIT 5",
-                (event.sender_id,)
-            ).fetchall()
+        elif cmd == "status" and not saved:
+
+            rows = db.execute("""
+                SELECT * FROM orders
+                WHERE user_id=?
+                ORDER BY id DESC
+                LIMIT 5
+            """, (
+                event.sender_id,
+            )).fetchall()
 
             if not rows:
 
-                await event.reply(
+                await reply(
+                    event,
                     "📦 No orders found."
                 )
+
                 return
 
             message = "📦 Yᴏᴜʀ Oʀᴅᴇʀs\n\n"
@@ -634,11 +722,28 @@ ncancel {order_id}"""
                     f"📌 {row['status']}\n\n"
                 )
 
-            await event.reply(message)
+            await reply(event, message)
 
-    except Exception as error:
 
-        log.exception("Command error: %s", error)
+    except Exception:
+
+        log.exception(
+            "Command failed: %s",
+            cmd
+        )
+
+        try:
+
+            await reply(
+                event,
+                "❌ Command failed. Please try again."
+            )
+
+        except Exception:
+
+            log.exception(
+                "Could not send error reply."
+            )
 
 
 # ━━━━━━━━━━━━━━━━━━━━━
@@ -649,50 +754,27 @@ async def main():
 
     global OWNER_ID
 
-    if not API_HASH:
-        log.error("API_HASH missing!")
-        return
+    await client.start()
 
-    try:
+    me = await client.get_me()
+    OWNER_ID = me.id
 
-        if SESSION:
+    log.info("━━━━━━━━━━━━━━━━━━━━")
+    log.info("TOPVEX SYSTEM ONLINE")
+    log.info("Account: %s", me.first_name)
+    log.info("ID: %s", me.id)
+    log.info("Prefix: n")
+    log.info("━━━━━━━━━━━━━━━━━━━━")
 
-            await client.connect()
-
-            if not await client.is_user_authorized():
-                log.error("Invalid or expired SESSION.")
-                return
-
-        else:
-
-            await client.start()
-
-        me = await client.get_me()
-
-        OWNER_ID = me.id
-
-        log.info("━━━━━━━━━━━━━━━━━━━━")
-        log.info("TOPVEX SYSTEM ONLINE")
-        log.info("Account: %s", me.first_name)
-        log.info("ID: %s", me.id)
-        log.info("Prefix: n")
-        log.info("━━━━━━━━━━━━━━━━━━━━")
-
-        await client.run_until_disconnected()
-
-    except Exception as error:
-
-        log.exception("Startup error: %s", error)
-
-    finally:
-
-        await client.disconnect()
+    await client.run_until_disconnected()
 
 
 if __name__ == "__main__":
 
     try:
+
         asyncio.run(main())
 
-    except KeyboardInterrupt:
-        log.info("System stopped.")
+    finally:
+
+        db.close()
