@@ -105,7 +105,7 @@ DEFAULTS = {
 ⏰ Sᴇʀᴠɪᴄᴇ Tɪᴍᴇ: 9 AM – 9 PM
 
 📞 Eᴍᴇʀɢᴇɴᴄʏ: +8809638115285
-💬 WhatsApp: @Noman_Khan10
+💬 WhatsApp: @TopUpVex
 
 💎 Pᴏᴡᴇʀᴇᴅ Bʏ TᴏᴘVᴇx""",
     "welcome": """💎 Wᴇʟᴄᴏᴍᴇ Tᴏ TᴏᴘVᴇx
