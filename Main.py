@@ -91,7 +91,7 @@ DEFAULTS = {
     "payment": """▔▔▔▔▔▔▔▔▔▔▔▔▔
 💢 𝙏𝙃𝙀 𝘽𝘼𝙉𝙆 💢
 
-💰: 01405004503
+💰: +8801405004503
 
 ✅ (বিকাশ পার্সোনাল) ✅ 🫡
 
@@ -121,13 +121,7 @@ DEFAULTS = {
 
 ⏳ Sᴛᴀᴛᴜs: Pᴇɴᴅɪɴɢ
 ধন্যবাদ! খুব শীঘ্রই পেয়ে যাবেন 😊""",
-    "success": """🎉 Oʀᴅᴇʀ Sᴜᴄᴄᴇssғᴜʟ
-
-🆔 Order: #{id}
-🎮 UID: {uid}
-📦 Package: {package}
-
-আপনার Order সফলভাবে পাঠানো হয়েছে।""",
+    "success": "✅ আপনার Top-Up সম্পন্ন হয়েছে 🎉",
     "cancel": """❌ Oʀᴅᴇʀ Cᴀɴᴄᴇʟʟᴇᴅ
 
 🆔 Order: #{id}
@@ -190,6 +184,7 @@ def migrate():
     db.execute("UPDATE settings SET value=REPLACE(value, ?, ?) WHERE key='help_text' AND value NOT LIKE '%nrefer%'",
                ("📦 nstatus — অর্ডারের অবস্থা", "📦 nstatus — অর্ডারের অবস্থা\n🎁 nrefer — Refer করে আয় করুন"))
     db.execute("UPDATE settings SET value=? WHERE key='help_text' AND value LIKE '%nadd%'", (DEFAULTS["help_text"],))
+    db.execute("UPDATE settings SET value=? WHERE key='success' AND value LIKE '%{id}%'", (DEFAULTS["success"],))
     db.commit()
 
 
@@ -228,7 +223,7 @@ COPYABLE = re.compile(
 def utf16(text):
     return len(text.encode("utf-16-le")) // 2
 
-def marks(text, code=None):
+def marks(text, code=None, pre=None):
     found = [{"type": "code", "offset": utf16(text[:m.start()]), "length": utf16(m.group())}
              for m in COPYABLE.finditer(text)]
     at = text.find(code) if code else -1
@@ -236,11 +231,16 @@ def marks(text, code=None):
         start, size = utf16(text[:at]), utf16(code)
         found = [e for e in found if e["offset"] + e["length"] <= start or e["offset"] >= start + size]
         found.append({"type": "code", "offset": start, "length": size})
+    at = text.find(pre) if pre else -1
+    if at >= 0:  # box card (COPY CODE সহ)
+        start, size = utf16(text[:at]), utf16(pre)
+        found = [e for e in found if e["offset"] + e["length"] <= start or e["offset"] >= start + size]
+        found.append({"type": "pre", "offset": start, "length": size})
     return found
 
 clicked = None  # যে message-এর button চাপা হয়েছে: (chat_id, message_id)
 
-def send(chat_id, text, bc_id=None, buttons=None, code=None, new=False):
+def send(chat_id, text, bc_id=None, buttons=None, code=None, new=False, pre=None):
     global clicked
     extra = {"business_connection_id": bc_id} if bc_id else {}
     if buttons:
@@ -250,18 +250,18 @@ def send(chat_id, text, bc_id=None, buttons=None, code=None, new=False):
         message_id, clicked = clicked[1], None
         try:
             api("editMessageText", chat_id=chat_id, message_id=message_id, text=text,
-                entities=marks(text, code), **extra)
+                entities=marks(text, code, pre), **extra)
             return
         except RuntimeError as e:
             if "not modified" in str(e):
                 return
     try:
-        api("sendMessage", chat_id=chat_id, text=text, entities=marks(text, code), **extra)
+        api("sendMessage", chat_id=chat_id, text=text, entities=marks(text, code, pre), **extra)
     except RuntimeError:
         if not buttons:
             raise
         extra.pop("reply_markup")  # button না গেলে শুধু লেখা যাবে
-        api("sendMessage", chat_id=chat_id, text=text, entities=marks(text, code), **extra)
+        api("sendMessage", chat_id=chat_id, text=text, entities=marks(text, code, pre), **extra)
 
 def animate(chat, text, bc=None):
     if clicked and clicked[0] == chat:
@@ -634,6 +634,25 @@ def order_text(key, order):
         text = text.replace("{" + name + "}", str(value))
     return text
 
+def success_card(order):
+    seconds = max(int((now() - datetime.fromisoformat(order["date"])).total_seconds()), 0)
+    hours, rest = divmod(seconds, 3600)
+    took = f"{hours}h {rest // 60}m" if hours else f"{rest // 60}m {rest % 60}s"
+    name = one("SELECT name FROM users WHERE id=?", order["user_id"]) or "Customer"
+    top, bottom = "┌" + "─" * 24 + "┐", "└" + "─" * 24 + "┘"
+    return "\n".join([
+        f"✅ {label(order['package'])} 💎 TOPUP DONE",
+        top,
+        f"│ Order ID : #{order['id']}",
+        f"│ User     : {str(name)[:16]}",
+        f"│ UID      : {order['uid']}",
+        bottom,
+        top,
+        f"│ Total    : {order['price'] or 0} ৳",
+        f"│ Duration : {took}",
+        f"│ Time     : {now().strftime('%d-%m-%Y %I:%M %p')}",
+        "└── 🤖 Powered by TopVex ──┘"])
+
 def finish_order(order_id, status, code=""):
     order = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
     if not order:
@@ -651,12 +670,14 @@ def finish_order(order_id, status, code=""):
     db.commit()
     if status == "Success":
         pay_referrer(order["user_id"])
-    text = order_text("success" if status == "Success" else "cancel", order)
+    card = success_card(order) if status == "Success" else None
+    text = f"{card}\n\n{setting('success')}" if card else order_text("cancel", order)
     if refund:
         text += f"\n\n↩️ {order['price'] or 0} TK ফেরত দেওয়া হয়েছে।"
-    text += f"\n🛒 Order: {nice(order['date'])}\n🕘 Update: {nice()}"
+    if not card:
+        text += f"\n🛒 Order: {nice(order['date'])}\n🕘 Update: {nice()}"
     try:
-        send(order["chat_id"], text, order["bc_id"])
+        send(order["chat_id"], text, order["bc_id"], pre=card)
     except Exception as e:
         return f"✅ #{order_id}: {status}\n⚠️ User-কে মেসেজ যায়নি ({type(e).__name__})"
     return f"✅ Order #{order_id}: {status}\n🕘 {nice()}"
