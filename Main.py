@@ -17,6 +17,31 @@ if not BOT_TOKEN and os.path.exists("token.txt"):
         BOT_TOKEN = f.read().strip()
 OWNER_ID = int(os.getenv("OWNER_ID", "9120026447").strip() or 0)
 
+# ───── BUTTON ─────
+BUTTON_STYLES = True  # Bot API "style" reject করলে False করুন
+
+
+def B(text, cb=None, url=None, style=None, icon_id=None):
+    """সব InlineKeyboardButton এখান থেকে তৈরি হয়।"""
+    button = {"text": get_meta("btn:" + text) or text}  # Panel থেকে বদলানো নাম
+    if cb:
+        button["callback_data"] = cb
+    if url:
+        button["url"] = url
+    if style and BUTTON_STYLES:
+        button["style"] = style
+    if icon_id:
+        button["icon_custom_emoji_id"] = icon_id
+    return button
+
+
+def strip_styles(markup):
+    return {"inline_keyboard": [[{k: v for k, v in b.items() if k not in ("style", "icon_custom_emoji_id")}
+                                 for b in row] for row in markup["inline_keyboard"]]}
+
+
+STYLE_ERROR = re.compile(r"style|custom.?emoji|button", re.I)
+
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
 log = logging.getLogger("TOPVEX")
 
@@ -209,6 +234,10 @@ TᴏᴘVᴇx-এর সাথে থাকার জন্য ধন্যবা
 # ───── HELPERS ─────
 def api(method, **data):
     r = requests.post(API + method, json=data, timeout=45).json()
+    markup = data.get("reply_markup")
+    if not r.get("ok") and markup and STYLE_ERROR.search(str(r.get("description"))):
+        data["reply_markup"] = strip_styles(markup)  # colour না নিলে সাধারণ button
+        r = requests.post(API + method, json=data, timeout=45).json()
     if not r.get("ok"):
         raise RuntimeError(r.get("description"))
     return r["result"]
@@ -244,8 +273,7 @@ def send(chat_id, text, bc_id=None, buttons=None, code=None, new=False, pre=None
     global clicked
     extra = {"business_connection_id": bc_id} if bc_id else {}
     if buttons:
-        extra["reply_markup"] = {"inline_keyboard": [
-            [{"text": t, "callback_data": d} for t, d in row] for row in buttons]}
+        extra["reply_markup"] = {"inline_keyboard": buttons}
     if clicked and clicked[0] == chat_id and not new:  # নতুন message না পাঠিয়ে আগেরটাই বদলায়
         message_id, clicked = clicked[1], None
         try:
@@ -471,9 +499,10 @@ def remind():
         for r in rows:
             if table == "orders":
                 ok = "📤 UC দিন" if category(r["package"]) == "uc" else "✅ Success"
-                buttons = [[(ok, f"os:{r['id']}"), ("❌ Cancel", f"oc:{r['id']}")]]
+                buttons = [[B(ok, f"os:{r['id']}", style="success"), B("❌ Cancel", f"oc:{r['id']}", style="danger")]]
             else:
-                buttons = [[("✅ Approve", f"ok:{r['id']}"), ("❌ Reject", f"no:{r['id']}")]]
+                buttons = [[B("✅ Approve", f"ok:{r['id']}", style="success"),
+                            B("❌ Reject", f"no:{r['id']}", style="danger")]]
             send(OWNER_ID, f"⏰ {title} #{r['id']} ১৫ মিনিটের বেশি Pending\n🕘 {nice(r['date'])}", buttons=buttons)
             db.execute(f"UPDATE {table} SET reminded=1 WHERE id=?", (r["id"],))
             db.commit()
@@ -544,13 +573,22 @@ def stats():
         f"\n🕘 {nice()}"])
 
 # ───── ORDER FLOW ─────
+def main_menu():
+    return [[B("🛒 Order করুন", "m:nbuy", style="primary")],
+            [B("💎 Diamond", "m:nrate", style="primary"), B("🆄🅲 UC", "m:nuc", style="primary")],
+            [B("𖦹 Shell / Level Up", "m:nshell", style="primary"), B("🎁 Offer", "m:noffer", style="primary")],
+            [B("💳 Payment", "m:npay", style="success"), B("💰 Balance", "m:nbalance", style="primary")],
+            [B("📦 Order Status", "m:nstatus", style="primary"), B("👥 Refer", "m:nrefer", style="primary")],
+            [B("📖 Help", "m:nhelp", style="primary")]]
+
 def show_menu(chat, bc):
     send(chat, "🛒 কী নিতে চান?\n\nবাছাই করুন অথবা লিখুন:\nnbuy 610\nnbuy uc80\nnbuy lv6", bc,
-         [[(name, f"cat:{key}")] for key, name in CATS.items()])
+         [[B(name, f"cat:{key}", style="primary")] for key, name in CATS.items()])
 
 def show_products(chat, cat, bc):
-    items = [(f"{label(p)} • {get_price(p)}৳{' 🔥' if discount(p) else ''}", f"p:{p}") for p in products(cat)]
-    back = [("⬅️ Back", "menu")]
+    items = [B(f"{label(p)} • {get_price(p)}৳{' 🔥' if discount(p) else ''}", f"p:{p}", style="primary")
+             for p in products(cat)]
+    back = [B("⬅️ Back", "menu", style="danger")]
     if not items:
         return send(chat, "😔 এখন কোনো Product নেই।", bc, [back])
     send(chat, rate_list(cat), bc, [items[i:i + 2] for i in range(0, len(items), 2)] + [back])
@@ -589,12 +627,14 @@ def select(chat, user, package, bc, uid=""):
             saved.append(r["uid"])
     send(chat, f"✅ Selected: {label(package)}\n💰 দাম: {price} TK\n\n🎮 এবার আপনার UID লিখুন"
                + (" অথবা আগের UID চাপুন" if saved else "") + "\n(বাতিল করতে: cancel)", bc,
-         [[(f"🎮 {u}", f"u:{u}")] for u in saved] + [[("⬅️ Back", f"cat:{category(package)}")]])
+         [[B(f"🎮 {u}", f"u:{u}", style="primary")] for u in saved]
+         + [[B("⬅️ Back", f"cat:{category(package)}", style="danger")]])
 
 def review(chat, user, bc):
     d = get_draft(user, chat)
     send(chat, f"🔎 {label(d['package'])}\n💰 দাম: {d['price']} TK\n\nনিতে Buy Now চাপুন 👇", bc,
-         [[("✅ Buy Now", "go")], [("⬅️ Back", "cat:uc"), ("❌ বাতিল", "cx")]])
+         [[B("✅ Buy Now", "go", style="success")],
+          [B("⬅️ Back", "cat:uc", style="danger"), B("❌ বাতিল", "cx", style="danger")]])
 
 def place_order(chat, user, package, uid, price, bc):
     i = db.execute("INSERT INTO orders (user_id, chat_id, bc_id, uid, package, date, price, unpaid) VALUES (?,?,?,?,?,?,?,1)",
@@ -607,7 +647,8 @@ def place_order(chat, user, package, uid, price, bc):
                    + ("" if uc else f"🎮 UID: {uid}\n")
                    + f"📦 {label(package)}\n💰 {price} TK\n🕘 {nice()}\n\n"
                    + (f"ncode {i} UC-CODE" if uc else f"nsuccess {i}\nncancel {i}"),
-         buttons=[[("📤 UC দিন" if uc else "✅ Success", f"os:{i}"), ("❌ Cancel", f"oc:{i}")]], new=True)
+         buttons=[[B("📤 UC দিন" if uc else "✅ Success", f"os:{i}", style="success"),
+                   B("❌ Cancel", f"oc:{i}", style="danger")]], new=True)
     text = order_text("order", {"id": i, "uid": uid, "package": package})
     animate(chat, f"{text}\n\n📲 Send Money: {pay_amount(price)} TK (charge সহ)\nনাম্বার: npay\n🕘 {nice()}", bc)
 
@@ -685,6 +726,7 @@ def finish_order(order_id, status, code=""):
 def deliver_uc(order, code):
     i = order["id"]
     if not code:
+        set_meta("await_admin", "")  # code যেন অন্য input-এ না চলে যায়
         set_meta("await_code", i)
         return f"📤 Order #{i} ({label(order['package'])})\nএখন UC code লিখে পাঠান। বাদ দিতে: cancel"
     try:
@@ -954,13 +996,233 @@ def admin(text):
             + f"🕘 {nice(r['date'])}\nnsuccess {r['id']}" for r in rows) or "📦 No pending orders."
     return None
 
+# ───── ADMIN BUTTON PANEL ─────
+BUTTON_NAMES = ["🛒 Order করুন", "💎 Diamond", "🆄🅲 UC", "𖦹 Shell / Level Up", "🎁 Offer", "💳 Payment",
+                "💰 Balance", "📦 Order Status", "👥 Refer", "📖 Help", "✅ Buy Now", "⬅️ Back", "❌ বাতিল"]
+
+ASK = {
+    "price": "💰 নতুন দাম লিখুন।\nযেমন: 75",
+    "cost": "🧾 কেনা দাম লিখুন।\nযেমন: 70",
+    "disc": "🔥 Discount দাম লিখুন (ঘণ্টা দিতে চাইলে পরে)।\nযেমন: 70 অথবা 70 24",
+    "add": "➕ Package ও দাম লিখুন।\nযেমন: uc60 60",
+    "rates": "📋 প্রতি লাইনে package আর দাম লিখুন।\nযেমন:\n25 26\nuc80 77",
+    "adjust": "📈 সব দামে কত যোগ/বিয়োগ করবেন?\nযেমন: +5 অথবা -5",
+    "fee": "💳 SM charge % লিখুন (0 = বন্ধ)।\nযেমন: 1.25",
+    "ref": "🎁 প্রতি Refer-এ কত TK?\nযেমন: 10",
+    "shopmsg": "🔴 Shop বন্ধের message লিখুন।",
+    "note": "📝 Offer note লিখুন (মুছতে: off)।",
+    "bc": "📢 সবাইকে কী লিখবেন?",
+    "plus": "➕ কত TK যোগ করবেন?",
+    "minus": "➖ কত TK কমাবেন?",
+    "msg": "✉️ User-কে কী লিখবেন?",
+    "text": "✏️ নতুন লেখা পাঠান।\n{name} {price} {package} এর মতো অংশ থাকলে রেখে দিন।",
+    "btn": "🔘 Button-এর নতুন নাম লিখুন।",
+}
+
+def back_row(target="home"):
+    return [B("⬅️ Back", f"a:{target}", style="danger")]
+
+def pairs(items):
+    return [items[i:i + 2] for i in range(0, len(items), 2)]
+
+def yes_no(yes, no):
+    return [[B("✅ হ্যাঁ", f"a:{yes}", style="success"), B("❌ না", f"a:{no}", style="danger")]]
+
+def panel_home():
+    shop = (B("🟢 Shop চালু করুন", "a:shop:on", style="success") if shop_closed()
+            else B("🔴 Shop বন্ধ করুন", "a:shop:off", style="danger"))
+    return [[B("📦 Orders", "a:orders", style="primary"), B("📊 Stats", "a:stats", style="primary")],
+            [B("💎 Price & Product", "a:cats", style="primary"), B("🎁 Offer", "a:offer", style="primary")],
+            [B("👥 Users", "a:users", style="primary"), B("📢 Broadcast", "a:in:bc", style="primary")],
+            [B("✏️ Text Edit", "a:texts", style="primary"), B("🔘 Button নাম", "a:btns", style="primary")],
+            [B("⚙️ Settings", "a:settings", style="primary"), B("🗄 Backup", "a:backup", style="success")],
+            [shop]]
+
+def product_screen(p):
+    if base_price(p) is None:
+        return "❌ Package not found.", [back_row("cats")]
+    d, cost = discount(p), one("SELECT cost FROM costs WHERE package=?", p)
+    text = (f"📦 {label(p)} ({p})\n━━━━━━━━━━━━━━\n💰 দাম: {base_price(p)} TK\n"
+            f"🧾 কেনা দাম: {cost or '-'}\n🔥 Discount: {d['price'] if d else '-'}\n"
+            f"📌 অবস্থা: {'বন্ধ' if is_off(p) else 'চালু'}")
+    toggle = (B("✅ চালু করুন", f"a:on:{p}", style="success") if is_off(p)
+              else B("⛔ বন্ধ করুন", f"a:off:{p}", style="danger"))
+    return text, [[B("💰 দাম বদলান", f"a:in:price:{p}", style="primary"),
+                   B("🧾 কেনা দাম", f"a:in:cost:{p}", style="primary")],
+                  [B("🔥 Discount", f"a:in:disc:{p}", style="primary"),
+                   B("❌ Discount বন্ধ", f"a:doff:{p}", style="danger")],
+                  [toggle, B("🗑 Delete", f"a:del:{p}", style="danger")],
+                  back_row(f"pk:{category(p)}")]
+
+def user_screen(uid):
+    card = balance_card(uid)
+    if not card:
+        return "❌ User নেই।", [back_row("users")]
+    block = (B("✅ Unblock", f"a:unban:{uid}", style="success") if banned(uid)
+             else B("🚫 Block", f"a:ban:{uid}", style="danger"))
+    return card, [[B("➕ Balance", f"a:in:plus:{uid}", style="success"),
+                   B("➖ Balance", f"a:in:minus:{uid}", style="danger")],
+                  [B("✉️ Message", f"a:in:msg:{uid}", style="primary"), block],
+                  back_row("users")]
+
+def admin_screen(data):
+    """Admin button-এর জন্য (লেখা, button) ফেরত দেয়।"""
+    page, _, arg = data.partition(":")
+    if page == "home":
+        return f"{PANEL}\n\n🏪 Shop: {'বন্ধ' if shop_closed() else 'চালু'}", panel_home()
+    if page == "in":
+        action, _, target = arg.partition(":")
+        set_meta("await_code", "")
+        set_meta("await_admin", arg)
+        extra = f"\n\n📌 {target}" if target and action != "btn" else ""
+        return ASK[action] + extra, [[B("❌ বাতিল", "a:home", style="danger")]]
+    if page == "orders":
+        rows = db.execute("SELECT * FROM orders WHERE status='Pending' ORDER BY id DESC LIMIT 20").fetchall()
+        buttons = [[B(f"{'📤 UC' if category(r['package']) == 'uc' else '✅'} #{r['id']}",
+                      f"os:{r['id']}", style="success"),
+                    B(f"❌ #{r['id']}", f"oc:{r['id']}", style="danger")] for r in rows]
+        return admin("norders"), buttons + [[B("🔄 Refresh", "a:orders", style="primary")], back_row()]
+    if page == "stats":
+        return stats(), [[B("🔄 Refresh", "a:stats", style="primary")], back_row()]
+    if page == "cats":
+        buttons = [[B(name, f"a:pk:{key}", style="primary")] for key, name in CATS.items()]
+        buttons += [[B("➕ নতুন Package", "a:in:add", style="success")],
+                    [B("📋 অনেক দাম", "a:in:rates", style="primary"),
+                     B("📈 সব দাম +/-", "a:in:adjust", style="primary")], back_row()]
+        return "💎 Category বাছাই করুন", buttons
+    if page == "pk" and arg in CATS:
+        rows = db.execute("SELECT package FROM prices ORDER BY price, package").fetchall()
+        items = [B(f"{'⛔ ' if is_off(r[0]) else ''}{label(r[0])} • {base_price(r[0])}৳", f"a:p:{r[0]}",
+                   style="primary") for r in rows if category(r[0]) == arg]
+        return f"{CATS[arg]}\n\nযেটা বদলাবেন সেটা চাপুন", pairs(items) + [back_row("cats")]
+    if page == "p":
+        return product_screen(arg)
+    if page in ("on", "off", "doff"):
+        note = admin(f"ndiscount {arg} off" if page == "doff" else f"n{page} {arg}")
+        text, buttons = product_screen(arg)
+        return f"{note}\n\n{text}", buttons
+    if page == "del":
+        return f"⚠️ {label(arg)} মুছে ফেলবেন?", yes_no(f"delyes:{arg}", f"p:{arg}")
+    if page == "delyes":
+        return admin(f"ndelprice {arg}"), [back_row("cats")]
+    if page == "offer":
+        return (offer_text() or "এখন কোনো Offer নেই।",
+                [[B("📝 Note লিখুন", "a:in:note", style="primary")],
+                 [B("📤 সবাইকে পাঠান", "a:send", style="success")], back_row()])
+    if page == "send":
+        return "⚠️ সবাইকে Offer পাঠাবেন?", yes_no("sendyes", "offer")
+    if page == "sendyes":
+        return admin("noffersend"), [back_row()]
+    if page == "users":
+        rows = db.execute("SELECT * FROM users ORDER BY balance DESC LIMIT 25").fetchall()
+        items = [B(f"{'🚫' if r['banned'] else '👤'} {(r['name'] or r['id'])} • {r['balance']}৳"[:40],
+                   f"a:u:{r['id']}", style="primary") for r in rows]
+        return (f"👥 মোট User: {one('SELECT COUNT(*) FROM users')}\n"
+                f"💰 মোট Balance: {one('SELECT SUM(balance) FROM users')} TK\n\n"
+                "তালিকার বাইরের user: nuser USER_ID", pairs(items) + [back_row()])
+    if page == "u":
+        return user_screen(int(arg))
+    if page == "ban":
+        return f"⚠️ User {arg}-কে Block করবেন?", yes_no(f"banyes:{arg}", f"u:{arg}")
+    if page in ("banyes", "unban"):
+        note = admin(f"n{'ban' if page == 'banyes' else 'unban'} {arg}")
+        text, buttons = user_screen(int(arg))
+        return f"{note}\n\n{text}", buttons
+    if page == "texts":
+        items = [B(f"✏️ {key}", f"a:t:{key}", style="primary") for key in DEFAULTS]
+        return "✏️ কোন লেখা বদলাবেন?", pairs(items) + [back_row()]
+    if page == "t" and arg in DEFAULTS:
+        return (f"📄 {arg}\n━━━━━━━━━━━━━━\n{setting(arg)}"[:3900],
+                [[B("✏️ Edit", f"a:in:text:{arg}", style="primary"),
+                  B("♻️ Reset", f"a:reset:{arg}", style="danger")], back_row("texts")])
+    if page == "reset" and arg in DEFAULTS:
+        return f"⚠️ {arg} আগের default লেখায় ফিরবে?", yes_no(f"resetyes:{arg}", f"t:{arg}")
+    if page == "resetyes" and arg in DEFAULTS:
+        return admin(f"nreset {arg}"), [back_row("texts")]
+    if page == "btns":
+        items = [B(name, f"a:bn:{i}", style="primary") for i, name in enumerate(BUTTON_NAMES)]
+        return "🔘 কোন Button-এর নাম বদলাবেন?", pairs(items) + [back_row()]
+    if page == "bn":
+        name = BUTTON_NAMES[int(arg)]
+        return (f"🔘 আসল নাম: {name}\nএখন: {get_meta('btn:' + name) or name}",
+                [[B("✏️ Edit", f"a:in:btn:{arg}", style="primary"),
+                  B("♻️ Reset", f"a:bnr:{arg}", style="danger")], back_row("btns")])
+    if page == "bnr":
+        set_meta("btn:" + BUTTON_NAMES[int(arg)], "")
+        return "✅ Reset done.", [back_row("btns")]
+    if page == "settings":
+        return (f"⚙️ Settings\n\n💳 SM charge: {get_meta('fee', '1.25')}%\n🎁 Refer Bonus: {bonus()} TK",
+                [[B("💳 Charge", "a:in:fee", style="primary"), B("🎁 Refer Bonus", "a:in:ref", style="primary")],
+                 [B("🔴 বন্ধের message", "a:in:shopmsg", style="primary")],
+                 [B("👁 Rate Preview", "a:preview", style="primary")], back_row()])
+    if page == "preview":
+        return admin("npreview")[:3900], [back_row("settings")]
+    if page == "shop" and arg in ("on", "off"):
+        message = get_meta("shop_msg")
+        set_meta("shop", arg)
+        set_meta("shop_msg", message)  # বন্ধের message মুছবে না
+        return admin_screen("home")
+    if page == "backup":
+        return admin("nbackup"), [back_row()]
+    if page == "bcyes":
+        msg = get_meta("bc_draft")
+        set_meta("bc_draft", "")
+        return (admin("nbroadcast " + msg) if msg else "⌛ আবার লিখুন।"), [back_row()]
+    return admin_screen("home")
+
+def admin_input(text):
+    """Button চাপার পর Admin যা লেখে।"""
+    action, _, target = get_meta("await_admin").partition(":")
+    if text.lower() == "cancel":
+        set_meta("await_admin", "")
+        return send(OWNER_ID, "বাদ দেওয়া হলো।", buttons=[back_row()])
+    back = "home"
+    if action in ("price", "cost", "disc"):
+        name = {"price": "nprice", "cost": "ncost", "disc": "ndiscount"}[action]
+        answer, back = admin(f"{name} {target} {text}"), f"p:{target}"
+    elif action == "add":
+        answer, back = admin(f"naddprice {text}"), "cats"
+    elif action == "rates":
+        answer, back = admin(f"nrates\n{text}"), "cats"
+    elif action in ("adjust", "fee"):
+        answer, back = admin(f"n{action} {text}"), "cats" if action == "adjust" else "settings"
+    elif action == "ref":
+        answer, back = admin(f"nrefbonus {text}"), "settings"
+    elif action == "shopmsg":
+        set_meta("shop_msg", text)
+        answer, back = "✅ Updated.", "settings"
+    elif action == "note":
+        answer, back = admin(f"noffer {text}"), "offer"
+    elif action == "bc":
+        set_meta("await_admin", "")
+        set_meta("bc_draft", text)
+        return send(OWNER_ID, f"📢 সবাইকে পাঠাবেন?\n\n{text}"[:3900], buttons=yes_no("bcyes", "home"))
+    elif action in ("plus", "minus"):
+        back = f"u:{target}"
+        if re.fullmatch(r"[0-9]{1,7}", text):
+            answer = adjust_balance(int(target), int(text) if action == "plus" else -int(text))
+        else:
+            answer = "❌ শুধু সংখ্যা লিখুন।"
+    elif action == "msg":
+        answer, back = admin(f"nmsg {target} {text}"), f"u:{target}"
+    elif action == "text":
+        answer, back = admin(f"nset {target} {text}"), f"t:{target}"
+    elif action == "btn":
+        set_meta("btn:" + BUTTON_NAMES[int(target)], text[:40])
+        answer, back = "✅ Updated.", "btns"
+    else:
+        answer = "⌛ আবার চেষ্টা করুন।"
+    if not answer.startswith("❌"):  # ভুল হলে আবার লিখতে পারবেন
+        set_meta("await_admin", "")
+    send(OWNER_ID, answer, buttons=[back_row(back)])
+
 # ───── BACKUP / BROADCAST ─────
 def restore_buttons(confirm_step=False):
     if confirm_step:
-        row = [{"text": "✅ হ্যাঁ, Restore", "callback_data": "rsyes"},
-               {"text": "❌ না", "callback_data": "rsno"}]
+        row = [B("✅ হ্যাঁ, Restore", "rsyes", style="success"),
+               B("❌ না", "rsno", style="danger")]
     else:
-        row = [{"text": "♻️ Restore", "callback_data": "rs"}]
+        row = [B("♻️ Restore", "rs", style="primary")]
     return {"inline_keyboard": [row]}
 
 def backup():
@@ -968,11 +1230,15 @@ def backup():
     copy = sqlite3.connect("backup.db")
     db.backup(copy)
     copy.close()
-    with open("backup.db", "rb") as f:
-        r = requests.post(API + "sendDocument", timeout=60,
-                          data={"chat_id": OWNER_ID, "caption": f"🗄 Backup {nice()}",
-                                "reply_markup": json.dumps(restore_buttons())},
-                          files={"document": ("topvex_backup.db", f)}).json()
+    markup = restore_buttons()
+    for attempt in (markup, strip_styles(markup)):
+        with open("backup.db", "rb") as f:
+            r = requests.post(API + "sendDocument", timeout=60,
+                              data={"chat_id": OWNER_ID, "caption": f"🗄 Backup {nice()}",
+                                    "reply_markup": json.dumps(attempt)},
+                              files={"document": ("topvex_backup.db", f)}).json()
+        if r.get("ok") or not STYLE_ERROR.search(str(r.get("description"))):
+            break
     if not r.get("ok"):
         raise RuntimeError(r.get("description"))
 
@@ -1046,9 +1312,9 @@ def run_command(chat, user, text, bc=None):
     if cmd == "nstart" or cmd == "/start":
         if len(args) > 1 and args[1].startswith("ref_"):
             send(chat, set_referrer(user, args[1][4:]), bc)
-        send(chat, setting("start_text"), bc)
+        send(chat, setting("start_text"), bc, main_menu())
     elif cmd in ("nhelp", "/help"):
-        send(chat, setting("help_text"), bc)
+        send(chat, setting("help_text"), bc, main_menu())
     elif cmd in ("nrate", "nuc", "nshell"):
         send(chat, rate_list({"nrate": "diamond", "nuc": "uc", "nshell": "shell"}[cmd]), bc)
     elif cmd == "noffer":
@@ -1161,7 +1427,7 @@ def press(q):
     def answer(text=""):
         api("answerCallbackQuery", callback_query_id=q["id"], text=text)
 
-    if action in ("menu", "cat", "p", "go", "ed", "cx", "u"):  # customer button
+    if action in ("menu", "cat", "p", "go", "ed", "cx", "u", "m"):  # customer button
         answer()
         name = q["from"].get("first_name", "")
         if bc and user != chat:  # আপনি user-এর inbox-এ button চাপলে ওই user-এর হয়ে কাজ হবে
@@ -1171,6 +1437,10 @@ def press(q):
         register(user, name, chat, chat == user, bc)
         if banned(user):
             return
+        if action == "m":  # Main menu: নতুন message যায়, menu থেকে যায়
+            if value in RUNNABLE:
+                run_command(chat, user, value, bc)
+            return
         if msg.get("message_id"):
             clicked = (chat, msg["message_id"])
         if action in ("menu", "cat", "cx"):  # Back / বাতিল
@@ -1179,7 +1449,7 @@ def press(q):
         if action == "menu":
             return show_menu(chat, bc)
         if action == "cx":
-            return send(chat, "❌ Order বাতিল।", bc, [[("⬅️ Back", "menu")]])
+            return send(chat, "❌ Order বাতিল।", bc, [[B("⬅️ Back", "menu", style="danger")]])
         if action == "cat" and value in CATS:
             return show_products(chat, value, bc)
         if action == "p":
@@ -1195,6 +1465,14 @@ def press(q):
 
     if user != OWNER_ID:
         return answer()
+    set_meta("await_admin", "")  # অন্য button চাপলে আগের input বাতিল
+    if action == "a":  # Admin panel
+        answer()
+        if chat != OWNER_ID:
+            return
+        text, buttons = admin_screen(value)
+        clicked = (chat, msg["message_id"]) if msg.get("message_id") else None
+        return send(chat, text[:4000], buttons=buttons)
     if action in ("rs", "rsyes", "rsno"):  # backup file-এর Restore button
         answer()
         api("editMessageReplyMarkup", chat_id=chat, message_id=msg["message_id"],
@@ -1261,7 +1539,10 @@ def handle(update):
             # caption সহ file, অথবা backup file-এ reply
             do_restore(m.get("document") or m.get("reply_to_message", {}).get("document"))
         elif text == "/start":
-            send(user, PANEL)
+            set_meta("await_admin", "")
+            send(user, PANEL, buttons=panel_home())
+        elif text and get_meta("await_admin") and not re.match(r"n[a-z]+(\s|$)", text.lower()):
+            admin_input(text)
         elif text and get_meta("await_code") and not re.match(r"n[a-z]+(\s|$)", text.lower()):
             if text.lower() == "cancel":
                 set_meta("await_code", "")
@@ -1269,8 +1550,11 @@ def handle(update):
             else:  # UC code
                 send(user, finish_order(int(get_meta("await_code")), "Success", text))
         elif len(text) > 1 and text[0].lower() == "n" and text[1].isalpha():
+            set_meta("await_admin", "")
             answer = admin(text)
-            if answer:
+            if answer == PANEL:
+                send(user, PANEL, buttons=panel_home())
+            elif answer:
                 for start in range(0, len(answer), 4000):  # লম্বা হলে ভাগ করে
                     send(user, answer[start:start + 4000])
     else:
